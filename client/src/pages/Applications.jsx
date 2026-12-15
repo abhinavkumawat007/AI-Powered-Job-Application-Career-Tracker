@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
 import {
   Plus,
   Search,
@@ -14,9 +13,7 @@ import {
   Pencil,
 } from "lucide-react";
 
-import Sidebar from "../components/dashboard/Sidebar";
-
-const API_URL = "http://localhost:5001/api/applications";
+import api from "../services/api";
 
 const statuses = [
   "All",
@@ -29,31 +26,28 @@ const statuses = [
 ];
 
 const statusStyles = {
-  Applied: "bg-white/5 text-zinc-300 border-white/10",
-  Screening: "bg-amber-500/10 text-amber-400 border-amber-500/20",
-  Interview: "bg-blue-500/10 text-blue-400 border-blue-500/20",
-  Offer: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
-  Rejected: "bg-red-500/10 text-red-400 border-red-500/20",
-  Withdrawn: "bg-zinc-500/10 text-zinc-500 border-zinc-500/20",
+  Applied:
+    "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border)]",
+  Screening:
+    "bg-[var(--warning-soft)] text-[var(--warning)] border-amber-500/20",
+  Interview:
+    "bg-[var(--info-soft)] text-[var(--info)] border-blue-500/20",
+  Offer:
+    "bg-[var(--success-soft)] text-[var(--success)] border-emerald-500/20",
+  Rejected:
+    "bg-[var(--error-soft)] text-[var(--error)] border-red-500/20",
+  Withdrawn:
+    "bg-[var(--surface-subtle)] text-[var(--text-muted)] border-[var(--border)]",
 };
 
 function Applications() {
-  const [collapsed, setCollapsed] = useState(false);
-
   const [applications, setApplications] = useState([]);
-
   const [loading, setLoading] = useState(true);
-
   const [showModal, setShowModal] = useState(false);
-
   const [showEditModal, setShowEditModal] = useState(false);
-
   const [editingApplication, setEditingApplication] = useState(null);
-
   const [search, setSearch] = useState("");
-
   const [statusFilter, setStatusFilter] = useState("All");
-
   const [menuOpen, setMenuOpen] = useState(null);
 
   const [formData, setFormData] = useState({
@@ -71,43 +65,32 @@ function Applications() {
   });
 
   const [submitting, setSubmitting] = useState(false);
-
   const [error, setError] = useState("");
 
-
-  // --------------------------------
-  // Fetch applications
-  // --------------------------------
-
-  const fetchApplications = async () => {
-    try {
-      setLoading(true);
-
-      const token = localStorage.getItem("token");
-
-      const response = await axios.get(API_URL, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-
-      setApplications(response.data.applications || []);
-    } catch (error) {
-      console.error("Failed to fetch applications:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-
   useEffect(() => {
-    fetchApplications();
+    let active = true;
+
+    const loadApplications = async () => {
+      try {
+        const response = await api.get("/api/applications");
+        if (active) {
+          setApplications(response.data.applications || []);
+        }
+      } catch (err) {
+        console.error("Failed to fetch applications:", err);
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+
+    loadApplications();
+
+    return () => {
+      active = false;
+    };
   }, []);
-
-
-  // --------------------------------
-  // Form change
-  // --------------------------------
 
   const handleChange = (e) => {
     setFormData({
@@ -116,11 +99,6 @@ function Applications() {
     });
   };
 
-
-  // --------------------------------
-  // Add application
-  // --------------------------------
-
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -128,22 +106,9 @@ function Applications() {
     setSubmitting(true);
 
     try {
-      const token = localStorage.getItem("token");
+      const response = await api.post("/api/applications", formData);
 
-      const response = await axios.post(
-        API_URL,
-        formData,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      setApplications((prev) => [
-        response.data.application,
-        ...prev,
-      ]);
+      setApplications((prev) => [response.data.application, ...prev]);
 
       setFormData({
         company: "",
@@ -160,20 +125,14 @@ function Applications() {
       });
 
       setShowModal(false);
-    } catch (error) {
+    } catch (err) {
       setError(
-        error.response?.data?.message ||
-        "Failed to create application."
+        err.response?.data?.message || "Failed to create application."
       );
     } finally {
       setSubmitting(false);
     }
   };
-
-
-  // --------------------------------
-  // Delete application
-  // --------------------------------
 
   const handleDelete = async (id) => {
     const confirmed = window.confirm(
@@ -183,27 +142,18 @@ function Applications() {
     if (!confirmed) return;
 
     try {
-      const token = localStorage.getItem("token");
-
-      await axios.delete(`${API_URL}/${id}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      await api.delete(`/api/applications/${id}`);
 
       setApplications((prev) =>
         prev.filter((application) => application._id !== id)
       );
 
       setMenuOpen(null);
-    } catch (error) {
-      console.error("Delete error:", error);
+    } catch (err) {
+      console.error("Delete error:", err);
     }
   };
 
-  //---------------------------------
-  //update application
-  //---------------------------------
   const handleEdit = (application) => {
     setEditingApplication(application);
     setShowEditModal(true);
@@ -214,16 +164,9 @@ function Applications() {
     e.preventDefault();
 
     try {
-      const token = localStorage.getItem("token");
-
-      const response = await axios.put(
-        `${API_URL}/${editingApplication._id}`,
-        editingApplication,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
+      const response = await api.put(
+        `/api/applications/${editingApplication._id}`,
+        editingApplication
       );
 
       setApplications((prev) =>
@@ -236,401 +179,215 @@ function Applications() {
 
       setShowEditModal(false);
       setEditingApplication(null);
-
-    } catch (error) {
-      console.error(
-        "Failed to update application:",
-        error
-      );
+    } catch (err) {
+      console.error("Failed to update application:", err);
     }
   };
 
+  const filteredApplications = applications.filter((application) => {
+    const matchesSearch =
+      application.company?.toLowerCase().includes(search.toLowerCase()) ||
+      application.role?.toLowerCase().includes(search.toLowerCase());
 
-  // --------------------------------
-  // Filter applications
-  // --------------------------------
+    const matchesStatus =
+      statusFilter === "All" || application.status === statusFilter;
 
-  const filteredApplications = applications.filter(
-    (application) => {
-      const matchesSearch =
-        application.company
-          ?.toLowerCase()
-          .includes(search.toLowerCase()) ||
-        application.role
-          ?.toLowerCase()
-          .includes(search.toLowerCase());
-
-      const matchesStatus =
-        statusFilter === "All" ||
-        application.status === statusFilter;
-
-      return matchesSearch && matchesStatus;
-    }
-  );
-
-
-  // --------------------------------
-  // Statistics
-  // --------------------------------
+    return matchesSearch && matchesStatus;
+  });
 
   const total = applications.length;
-
-  const applied = applications.filter(
-    (app) => app.status === "Applied"
-  ).length;
-
+  const applied = applications.filter((app) => app.status === "Applied").length;
   const screening = applications.filter(
     (app) => app.status === "Screening"
   ).length;
-
   const interviews = applications.filter(
     (app) => app.status === "Interview"
   ).length;
-
-  const offers = applications.filter(
-    (app) => app.status === "Offer"
-  ).length;
-
+  const offers = applications.filter((app) => app.status === "Offer").length;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-white">
-
-      <Sidebar
-        collapsed={collapsed}
-        setCollapsed={setCollapsed}
-      />
-
-
-      <main
-        className={`min-h-screen transition-all duration-300 ${collapsed ? "ml-20" : "ml-64"
-          }`}
-      >
-
-        {/* Header */}
-
-        <header className="sticky top-0 z-40 flex h-20 items-center justify-between border-b border-white/10 bg-zinc-950/80 px-6 backdrop-blur-xl lg:px-8">
-
-          <div>
-            <p className="text-xs text-zinc-600">
-              Workspace
-            </p>
-
-            <p className="text-sm font-medium">
-              Applications
-            </p>
-          </div>
-
-
-          <button
-            onClick={() => setShowModal(true)}
-            className="flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-black transition hover:bg-zinc-200"
-          >
-            <Plus size={17} />
-            Add application
-          </button>
-
-        </header>
-
-
-        {/* Content */}
-
-        <div className="mx-auto max-w-[1600px] px-6 py-8 lg:px-8">
-
-          {/* Page heading */}
-
-          <div className="mb-8">
-
-            <p className="text-sm text-zinc-600">
-              Job search
-            </p>
-
-            <h1 className="mt-2 text-3xl font-semibold tracking-tight">
-              Applications
-            </h1>
-
-            <p className="mt-2 max-w-xl text-sm text-zinc-500">
-              Track every opportunity, interview and offer
-              from one place.
-            </p>
-
-          </div>
-
-
-          {/* Stats */}
-
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-
-            <Stat
-              icon={BriefcaseBusiness}
-              label="Total"
-              value={total}
-            />
-
-            <Stat
-              icon={Clock3}
-              label="Applied"
-              value={applied}
-            />
-
-            <Stat
-              icon={Clock3}
-              label="Screening"
-              value={screening}
-            />
-
-            <Stat
-              icon={CalendarDays}
-              label="Interviews"
-              value={interviews}
-            />
-
-            <Stat
-              icon={CheckCircle2}
-              label="Offers"
-              value={offers}
-            />
-
-          </div>
-
-
-          {/* Search / filters */}
-
-          <div className="mt-8 flex flex-col gap-3 lg:flex-row">
-
-            <div className="relative flex-1">
-
-              <Search
-                size={18}
-                className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600"
-              />
-
-              <input
-                value={search}
-                onChange={(e) =>
-                  setSearch(e.target.value)
-                }
-                placeholder="Search company or role..."
-                className="w-full rounded-xl border border-white/10 bg-white/[0.03] py-3 pl-11 pr-4 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/20"
-              />
-
-            </div>
-
-
-            <select
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value)
-              }
-              className="rounded-xl border border-white/10 bg-zinc-900 px-4 py-3 text-sm text-zinc-400 outline-none"
-            >
-
-              {statuses.map((status) => (
-                <option
-                  key={status}
-                  value={status}
-                >
-                  {status === "All"
-                    ? "All statuses"
-                    : status}
-                </option>
-              ))}
-
-            </select>
-
-          </div>
-
-
-          {/* Applications list */}
-
-          <div className="mt-6 overflow-visible rounded-2xl border border-white/10 bg-white/[0.02]">
-
-            {loading ? (
-
-              <div className="flex min-h-[300px] items-center justify-center">
-
-                <Loader2
-                  size={24}
-                  className="animate-spin text-zinc-500"
-                />
-
-              </div>
-
-            ) : filteredApplications.length === 0 ? (
-
-              <EmptyState
-                onAdd={() => setShowModal(true)}
-              />
-
-            ) : (
-
-              <div className="divide-y divide-white/5">
-
-                {filteredApplications.map(
-                  (application) => (
-
-                    <div
-                      key={application._id}
-                      className="group flex flex-col gap-4 p-5 transition hover:bg-white/[0.025] md:flex-row md:items-center"
-                    >
-
-                      {/* Company icon */}
-
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5 text-sm font-semibold">
-                        {application.company
-                          ?.charAt(0)
-                          .toUpperCase()}
-                      </div>
-
-
-                      {/* Company + role */}
-
-                      <div className="min-w-0 flex-1">
-
-                        <div className="flex items-center gap-2">
-
-                          <h3 className="truncate text-sm font-medium">
-                            {application.company}
-                          </h3>
-
-                          {application.jobUrl && (
-                            <a
-                              href={application.jobUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-zinc-600 transition hover:text-white"
-                            >
-                              <BriefcaseBusiness
-                                size={13}
-                              />
-                            </a>
-                          )}
-
-                        </div>
-
-                        <p className="mt-1 truncate text-xs text-zinc-600">
-                          {application.role}
-                        </p>
-
-                      </div>
-
-
-                      {/* Location */}
-
-                      <div className="hidden min-w-[130px] lg:block">
-
-                        <p className="text-xs text-zinc-600">
-                          Location
-                        </p>
-
-                        <p className="mt-1 text-xs text-zinc-400">
-                          {application.location || "—"}
-                        </p>
-
-                      </div>
-
-
-                      {/* Date */}
-
-                      <div className="hidden min-w-[110px] lg:block">
-
-                        <p className="text-xs text-zinc-600">
-                          Applied
-                        </p>
-
-                        <p className="mt-1 text-xs text-zinc-400">
-                          {application.appliedDate
-                            ? new Date(
-                              application.appliedDate
-                            ).toLocaleDateString(
-                              "en-IN",
-                              {
-                                day: "2-digit",
-                                month: "short",
-                                year: "numeric",
-                              }
-                            )
-                            : "—"}
-                        </p>
-
-                      </div>
-
-
-                      {/* Status */}
-
-                      <span
-                        className={`w-fit rounded-full border px-3 py-1 text-[11px] font-medium ${statusStyles[
-                          application.status
-                        ] ||
-                          statusStyles.Applied
-                          }`}
-                      >
-                        {application.status}
-                      </span>
-
-
-                      {/* Menu */}
-
-                      <div className="relative">
-
-                        <button
-                          onClick={() =>
-                            setMenuOpen(
-                              menuOpen ===
-                                application._id
-                                ? null
-                                : application._id
-                            )
-                          }
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 transition hover:bg-white/5 hover:text-white"
-                        >
-                          <MoreHorizontal size={18} />
-                        </button>
-
-
-                        {menuOpen === application._id && (
-                          <div className="absolute right-0 top-11 z-[100] w-44 rounded-xl border border-white/10 bg-zinc-900 p-1.5 shadow-2xl shadow-black/40">
-
-                            <button
-                              onClick={() => handleEdit(application)}
-                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-zinc-300 transition hover:bg-white/5 hover:text-white"
-                            >
-                              <Pencil size={14} />
-                              Edit application
-                            </button>
-
-                            <button
-                              onClick={() =>
-                                handleDelete(application._id)
-                              }
-                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-red-400 transition hover:bg-red-500/10"
-                            >
-                              <Trash2 size={14} />
-                              Delete application
-                            </button>
-
-                          </div>
-                        )}
-
-                      </div>
-
-                    </div>
-
-                  )
-                )}
-
-              </div>
-
-            )}
-
-          </div>
-
+    <div className="space-y-8">
+      {/* Page heading */}
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-sm text-[var(--text-muted)]">Job search</p>
+
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+            Applications
+          </h1>
+
+          <p className="mt-2 max-w-xl text-sm text-[var(--text-secondary)]">
+            Track every opportunity, interview and offer from one place.
+          </p>
         </div>
 
-      </main>
+        <button
+          type="button"
+          onClick={() => setShowModal(true)}
+          className="flex w-fit items-center gap-2 rounded-xl bg-[var(--cta-bg)] px-4 py-2.5 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)]"
+        >
+          <Plus size={17} />
+          Add application
+        </button>
+      </div>
 
+      {/* Stats */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <Stat icon={BriefcaseBusiness} label="Total" value={total} />
+        <Stat icon={Clock3} label="Applied" value={applied} />
+        <Stat icon={Clock3} label="Screening" value={screening} />
+        <Stat icon={CalendarDays} label="Interviews" value={interviews} />
+        <Stat icon={CheckCircle2} label="Offers" value={offers} />
+      </div>
+
+      {/* Search / filters */}
+      <div className="flex flex-col gap-3 lg:flex-row">
+        <div className="relative flex-1">
+          <Search
+            size={18}
+            className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+          />
+
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search company or role..."
+            className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] py-3 pl-11 pr-4 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
+          />
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--text-secondary)] outline-none focus:border-[var(--border-strong)]"
+        >
+          {statuses.map((status) => (
+            <option key={status} value={status}>
+              {status === "All" ? "All statuses" : status}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Applications list */}
+      <div className="overflow-visible rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)]">
+        {loading ? (
+          <div className="flex min-h-[300px] items-center justify-center">
+            <Loader2
+              size={24}
+              className="animate-spin text-[var(--text-muted)]"
+            />
+          </div>
+        ) : filteredApplications.length === 0 ? (
+          <EmptyState onAdd={() => setShowModal(true)} />
+        ) : (
+          <div className="divide-y divide-[var(--border)]">
+            {filteredApplications.map((application) => (
+              <div
+                key={application._id}
+                className="group flex flex-col gap-4 p-5 transition hover:bg-[var(--surface-hover)] md:flex-row md:items-center"
+              >
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-sm font-semibold text-[var(--text-primary)]">
+                  {application.company?.charAt(0).toUpperCase()}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h3 className="truncate text-sm font-medium text-[var(--text-primary)]">
+                      {application.company}
+                    </h3>
+
+                    {application.jobUrl && (
+                      <a
+                        href={application.jobUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                      >
+                        <BriefcaseBusiness size={13} />
+                      </a>
+                    )}
+                  </div>
+
+                  <p className="mt-1 truncate text-xs text-[var(--text-muted)]">
+                    {application.role}
+                  </p>
+                </div>
+
+                <div className="hidden min-w-[130px] lg:block">
+                  <p className="text-xs text-[var(--text-muted)]">Location</p>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    {application.location || "—"}
+                  </p>
+                </div>
+
+                <div className="hidden min-w-[110px] lg:block">
+                  <p className="text-xs text-[var(--text-muted)]">Applied</p>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    {application.appliedDate
+                      ? new Date(application.appliedDate).toLocaleDateString(
+                          "en-IN",
+                          {
+                            day: "2-digit",
+                            month: "short",
+                            year: "numeric",
+                          }
+                        )
+                      : "—"}
+                  </p>
+                </div>
+
+                <span
+                  className={`w-fit rounded-full border px-3 py-1 text-[11px] font-medium ${
+                    statusStyles[application.status] || statusStyles.Applied
+                  }`}
+                >
+                  {application.status}
+                </span>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-label="Application actions"
+                    onClick={() =>
+                      setMenuOpen(
+                        menuOpen === application._id ? null : application._id
+                      )
+                    }
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <MoreHorizontal size={18} />
+                  </button>
+
+                  {menuOpen === application._id && (
+                    <div className="absolute right-0 top-11 z-40 w-44 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-lg)]">
+                      <button
+                        type="button"
+                        onClick={() => handleEdit(application)}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <Pencil size={14} />
+                        Edit application
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(application._id)}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-[var(--error)] transition hover:bg-[var(--error-soft)]"
+                      >
+                        <Trash2 size={14} />
+                        Delete application
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Add Application Modal */}
-
       {showModal && (
         <ApplicationModal
           formData={formData}
@@ -644,6 +401,7 @@ function Applications() {
           }}
         />
       )}
+
       {showEditModal && editingApplication && (
         <EditApplicationModal
           application={editingApplication}
@@ -655,81 +413,51 @@ function Applications() {
           }}
         />
       )}
-
     </div>
   );
 }
 
-
-/* -------------------------------- */
-/* Stat component */
-/* -------------------------------- */
-
-function Stat({
-  icon: Icon,
-  label,
-  value,
-}) {
+function Stat({ icon: Icon, label, value }) {
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-
-      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/5">
-        <Icon size={17} className="text-zinc-400" />
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)]">
+      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface-subtle)]">
+        <Icon size={17} className="text-[var(--text-secondary)]" />
       </div>
 
-      <p className="mt-4 text-xs text-zinc-600">
-        {label}
-      </p>
-
-      <p className="mt-1 text-2xl font-semibold">
+      <p className="mt-4 text-xs text-[var(--text-muted)]">{label}</p>
+      <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
         {value}
       </p>
-
     </div>
   );
 }
-
-
-/* -------------------------------- */
-/* Empty state */
-/* -------------------------------- */
 
 function EmptyState({ onAdd }) {
   return (
     <div className="flex min-h-[350px] flex-col items-center justify-center px-6 text-center">
-
-      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/5">
-        <BriefcaseBusiness
-          size={24}
-          className="text-zinc-500"
-        />
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-subtle)]">
+        <BriefcaseBusiness size={24} className="text-[var(--text-muted)]" />
       </div>
 
-      <h3 className="mt-5 text-sm font-medium">
+      <h3 className="mt-5 text-sm font-medium text-[var(--text-primary)]">
         No applications found
       </h3>
 
-      <p className="mt-2 max-w-sm text-xs leading-5 text-zinc-600">
-        Start tracking your job search by adding your
-        first application.
+      <p className="mt-2 max-w-sm text-xs leading-5 text-[var(--text-muted)]">
+        Start tracking your job search by adding your first application.
       </p>
 
       <button
+        type="button"
         onClick={onAdd}
-        className="mt-5 flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-medium text-black"
+        className="mt-5 flex items-center gap-2 rounded-xl bg-[var(--cta-bg)] px-4 py-2.5 text-xs font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)]"
       >
         <Plus size={15} />
         Add application
       </button>
-
     </div>
   );
 }
-
-
-/* -------------------------------- */
-/* Application modal */
-/* -------------------------------- */
 
 function ApplicationModal({
   formData,
@@ -740,50 +468,40 @@ function ApplicationModal({
   onClose,
 }) {
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-white/10 bg-zinc-950 shadow-2xl">
-
-        {/* Modal header */}
-
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-zinc-950 px-6 py-5">
-
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-lg)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-6 py-5">
           <div>
-            <h2 className="font-semibold">
-              Add application
-            </h2>
-
-            <p className="mt-1 text-xs text-zinc-600">
+            <h2 className="font-semibold">Add application</h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
               Save a new opportunity to your tracker.
             </p>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/5 hover:text-white"
+            aria-label="Close modal"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X size={18} />
           </button>
-
         </div>
 
-
-        {/* Form */}
-
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-5 p-6"
-        >
-
+        <form onSubmit={handleSubmit} className="space-y-5 p-6">
           {error && (
-            <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+            <div className="rounded-xl border border-red-500/20 bg-[var(--error-soft)] px-4 py-3 text-sm text-[var(--error)]">
               {error}
             </div>
           )}
 
-
           <div className="grid gap-5 sm:grid-cols-2">
-
             <Input
               label="Company *"
               name="company"
@@ -835,7 +553,7 @@ function ApplicationModal({
             />
 
             <div>
-              <label className="mb-2 block text-xs text-zinc-500">
+              <label className="mb-2 block text-xs text-[var(--text-secondary)]">
                 Status
               </label>
 
@@ -843,26 +561,17 @@ function ApplicationModal({
                 name="status"
                 value={formData.status}
                 onChange={handleChange}
-                className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white outline-none"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none"
               >
-
                 {statuses
-                  .filter(
-                    (status) => status !== "All"
-                  )
+                  .filter((status) => status !== "All")
                   .map((status) => (
-                    <option
-                      key={status}
-                      value={status}
-                      className="bg-zinc-900"
-                    >
+                    <option key={status} value={status}>
                       {status}
                     </option>
                   ))}
-
               </select>
             </div>
-
 
             <Input
               label="Applied date"
@@ -887,15 +596,10 @@ function ApplicationModal({
               value={formData.deadline}
               onChange={handleChange}
             />
-
           </div>
 
-
-          {/* Notes */}
-
           <div>
-
-            <label className="mb-2 block text-xs text-zinc-500">
+            <label className="mb-2 block text-xs text-[var(--text-secondary)]">
               Notes
             </label>
 
@@ -905,20 +609,15 @@ function ApplicationModal({
               onChange={handleChange}
               rows={4}
               placeholder="Add interview notes, recruiter details, preparation tasks..."
-              className="w-full resize-none rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/20"
+              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
             />
-
           </div>
 
-
-          {/* Buttons */}
-
-          <div className="flex justify-end gap-3 border-t border-white/10 pt-5">
-
+          <div className="flex justify-end gap-3 border-t border-[var(--border)] pt-5">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-white/10 px-4 py-2.5 text-sm text-zinc-400 transition hover:bg-white/5 hover:text-white"
+              className="rounded-xl border border-[var(--border)] px-4 py-2.5 text-sm text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
               Cancel
             </button>
@@ -926,15 +625,11 @@ function ApplicationModal({
             <button
               type="submit"
               disabled={submitting}
-              className="flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-medium text-black transition hover:bg-zinc-200 disabled:opacity-50"
+              className="flex items-center gap-2 rounded-xl bg-[var(--cta-bg)] px-5 py-2.5 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)] disabled:opacity-50"
             >
-
               {submitting ? (
                 <>
-                  <Loader2
-                    size={15}
-                    className="animate-spin"
-                  />
+                  <Loader2 size={15} className="animate-spin" />
                   Saving...
                 </>
               ) : (
@@ -943,24 +638,13 @@ function ApplicationModal({
                   Add application
                 </>
               )}
-
             </button>
-
           </div>
-
         </form>
-
       </div>
-
     </div>
   );
 }
-
-
-
-/* -------------------------------- */
-/* Edit Application Modal */
-/* -------------------------------- */
 
 function EditApplicationModal({
   application,
@@ -976,42 +660,34 @@ function EditApplicationModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-white/10 bg-zinc-950 shadow-2xl">
-
-        {/* Header */}
-
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-zinc-950 px-6 py-5">
-
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-lg)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-6 py-5">
           <div>
-            <h2 className="font-semibold">
-              Edit application
-            </h2>
-
-            <p className="mt-1 text-xs text-zinc-600">
+            <h2 className="font-semibold">Edit application</h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
               Update your application details.
             </p>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/5 hover:text-white"
+            aria-label="Close modal"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X size={18} />
           </button>
-
         </div>
 
-        {/* Form */}
-
-        <form
-          onSubmit={onSubmit}
-          className="space-y-5 p-6"
-        >
-
+        <form onSubmit={onSubmit} className="space-y-5 p-6">
           <div className="grid gap-5 sm:grid-cols-2">
-
             <Input
               label="Company *"
               name="company"
@@ -1056,11 +732,8 @@ function EditApplicationModal({
               onChange={handleChange}
             />
 
-            {/* Status */}
-
             <div>
-
-              <label className="mb-2 block text-xs text-zinc-500">
+              <label className="mb-2 block text-xs text-[var(--text-secondary)]">
                 Status
               </label>
 
@@ -1068,34 +741,15 @@ function EditApplicationModal({
                 name="status"
                 value={application.status || "Applied"}
                 onChange={handleChange}
-                className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white outline-none"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none"
               >
-                <option value="Applied">
-                  Applied
-                </option>
-
-                <option value="Screening">
-                  Screening
-                </option>
-
-                <option value="Interview">
-                  Interview
-                </option>
-
-                <option value="Offer">
-                  Offer
-                </option>
-
-                <option value="Rejected">
-                  Rejected
-                </option>
-
-                <option value="Withdrawn">
-                  Withdrawn
-                </option>
-
+                <option value="Applied">Applied</option>
+                <option value="Screening">Screening</option>
+                <option value="Interview">Interview</option>
+                <option value="Offer">Offer</option>
+                <option value="Rejected">Rejected</option>
+                <option value="Withdrawn">Withdrawn</option>
               </select>
-
             </div>
 
             <Input
@@ -1127,20 +781,14 @@ function EditApplicationModal({
               name="deadline"
               type="date"
               value={
-                application.deadline
-                  ? application.deadline.slice(0, 10)
-                  : ""
+                application.deadline ? application.deadline.slice(0, 10) : ""
               }
               onChange={handleChange}
             />
-
           </div>
 
-          {/* Notes */}
-
           <div>
-
-            <label className="mb-2 block text-xs text-zinc-500">
+            <label className="mb-2 block text-xs text-[var(--text-secondary)]">
               Notes
             </label>
 
@@ -1150,44 +798,31 @@ function EditApplicationModal({
               onChange={handleChange}
               rows={4}
               placeholder="Add notes..."
-              className="w-full resize-none rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/20"
+              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
             />
-
           </div>
 
-          {/* Buttons */}
-
-          <div className="flex justify-end gap-3 border-t border-white/10 pt-5">
-
+          <div className="flex justify-end gap-3 border-t border-[var(--border)] pt-5">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-white/10 px-4 py-2.5 text-sm text-zinc-400 transition hover:bg-white/5 hover:text-white"
+              className="rounded-xl border border-[var(--border)] px-4 py-2.5 text-sm text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
               Cancel
             </button>
 
             <button
               type="submit"
-              className="rounded-xl bg-white px-5 py-2.5 text-sm font-medium text-black transition hover:bg-zinc-200"
+              className="rounded-xl bg-[var(--cta-bg)] px-5 py-2.5 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)]"
             >
               Save changes
             </button>
-
           </div>
-
         </form>
-
       </div>
-
     </div>
   );
 }
-
-
-/* -------------------------------- */
-/* Input */
-/* -------------------------------- */
 
 function Input({
   label,
@@ -1200,8 +835,7 @@ function Input({
 }) {
   return (
     <div>
-
-      <label className="mb-2 block text-xs text-zinc-500">
+      <label className="mb-2 block text-xs text-[var(--text-secondary)]">
         {label}
       </label>
 
@@ -1212,9 +846,8 @@ function Input({
         onChange={onChange}
         placeholder={placeholder}
         required={required}
-        className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/20"
+        className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
       />
-
     </div>
   );
 }

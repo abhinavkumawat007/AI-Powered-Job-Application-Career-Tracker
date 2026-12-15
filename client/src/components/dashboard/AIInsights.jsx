@@ -7,49 +7,36 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-function AIInsights({
-  applications = [],
-  resumeScore = 0,
-}) {
+function AIInsights({ applications = [], resumeScore = 0 }) {
   const navigate = useNavigate();
 
   const totalApplications = applications.length;
 
   const interviews = applications.filter(
-    (application) =>
-      application.status?.toLowerCase() === "interview"
+    (application) => application.status?.toLowerCase() === "interview"
   ).length;
 
   const offers = applications.filter(
-    (application) =>
-      application.status?.toLowerCase() === "offer"
+    (application) => application.status?.toLowerCase() === "offer"
   ).length;
 
   const insights = [];
-
-  // --------------------------------------------------
-  // RESUME INSIGHT
-  // --------------------------------------------------
 
   if (resumeScore > 0) {
     insights.push({
       icon: FileText,
       title: "Resume analyzed",
       text: `Your latest ATS resume score is ${resumeScore}/100. Review the Resume Analyzer for improvement suggestions.`,
-      action: () => navigate("/resume"),
+      action: () => navigate("/resume-analyzer"),
     });
   } else {
     insights.push({
       icon: FileText,
       title: "Analyze your resume",
       text: "Upload your resume to get an ATS score, detected skills, strengths, and improvement suggestions.",
-      action: () => navigate("/resume"),
+      action: () => navigate("/resume-analyzer"),
     });
   }
-
-  // --------------------------------------------------
-  // APPLICATION INSIGHT
-  // --------------------------------------------------
 
   if (totalApplications > 0) {
     insights.push({
@@ -68,10 +55,6 @@ function AIInsights({
       action: () => navigate("/applications"),
     });
   }
-
-  // --------------------------------------------------
-  // INTERVIEW / OFFER INSIGHT
-  // --------------------------------------------------
 
   if (interviews > 0) {
     insights.push({
@@ -101,36 +84,32 @@ function AIInsights({
   }
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6">
-      {/* HEADER */}
-
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--shadow-sm)]">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-black">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
             <Sparkles size={17} />
           </div>
 
           <div>
-            <h3 className="font-semibold">
+            <h3 className="font-semibold text-[var(--text-primary)]">
               AI Career Insights
             </h3>
-
-            <p className="text-xs text-zinc-600">
+            <p className="text-xs text-[var(--text-muted)]">
               Based on your current activity
             </p>
           </div>
         </div>
 
         <button
+          type="button"
           onClick={() => navigate("/ai-career")}
-          className="text-zinc-600 transition hover:text-white"
+          className="text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           aria-label="Open AI Career Assistant"
         >
           <ArrowRight size={17} />
         </button>
       </div>
-
-      {/* INSIGHTS */}
 
       <div className="mt-6 space-y-3">
         {insights.map((insight, index) => {
@@ -139,20 +118,21 @@ function AIInsights({
           return (
             <button
               key={`${insight.title}-${index}`}
+              type="button"
               onClick={insight.action}
-              className="group w-full rounded-xl border border-white/5 bg-white/[0.02] p-4 text-left transition hover:bg-white/[0.05]"
+              className="group w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4 text-left transition hover:bg-[var(--surface-hover)]"
             >
               <div className="flex gap-3">
-                <div className="mt-0.5 text-zinc-500">
+                <div className="mt-0.5 text-[var(--text-muted)]">
                   <Icon size={17} />
                 </div>
 
                 <div>
-                  <h4 className="text-sm font-medium">
+                  <h4 className="text-sm font-medium text-[var(--text-primary)]">
                     {insight.title}
                   </h4>
 
-                  <p className="mt-1 text-xs leading-5 text-zinc-600">
+                  <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
                     {insight.text}
                   </p>
                 </div>

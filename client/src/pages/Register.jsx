@@ -7,7 +7,7 @@ import {
   Sparkles,
   Loader2,
 } from "lucide-react";
-import axios from "axios";
+import api, { setAuthSession } from "../services/api";
 
 function Register() {
   const navigate = useNavigate();
@@ -51,19 +51,15 @@ function Register() {
     setLoading(true);
 
     try {
-      const response = await axios.post(
-        "http://localhost:5001/api/auth/register",
-        {
-          name: formData.name,
-          email: formData.email,
-          password: formData.password,
-        }
-      );
+      const response = await api.post("/api/auth/register", {
+        name: formData.name,
+        email: formData.email,
+        password: formData.password,
+      });
 
       const { token, user } = response.data;
 
-      localStorage.setItem("token", token);
-      localStorage.setItem("user", JSON.stringify(user));
+      setAuthSession(token, user);
 
       navigate("/dashboard");
 

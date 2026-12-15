@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Eye,
@@ -7,10 +7,12 @@ import {
   Sparkles,
   Loader2,
 } from "lucide-react";
-import axios from "axios";
+import api, { setAuthSession } from "../services/api";
 
 function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTo = location.state?.from || "/dashboard";
 
   const [showPassword, setShowPassword] = useState(false);
 
@@ -36,17 +38,13 @@ function Login() {
     setLoading(true);
 
     try {
-      const response = await axios.post(
-        "http://localhost:5001/api/auth/login",
-        formData
-      );
+      const response = await api.post("/api/auth/login", formData);
 
       const { token, user } = response.data;
 
-      localStorage.setItem("token", token);
-      localStorage.setItem("user", JSON.stringify(user));
+      setAuthSession(token, user);
 
-      navigate("/dashboard");
+      navigate(redirectTo, { replace: true });
 
     } catch (error) {
       setError(
