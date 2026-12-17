@@ -46,7 +46,7 @@ CareerAI is an AI-powered job application tracking and career management workspa
 
 ## 5. Environment Variables (`server/.env` & `client/.env`)
 - Server required: `MONGODB_URI`, `JWT_SECRET`, `GEMINI_API_KEY`, `GROQ_API_KEY`.
-- Server optional: `PORT` (recommended `5001` on macOS where `5000` is used by Control Center), `AI_PROVIDER_PRIORITY`, `AI_PROVIDER_TIMEOUT_MS`, `AI_TOTAL_DEADLINE_MS`, `GEMINI_MODEL`, `GROQ_MODEL`.
+- Server optional: `PORT` (recommended `5001` on macOS where `5000` is used by Control Center), `CORS_ALLOWED_ORIGINS` (comma-separated HTTP/HTTPS browser origins, e.g., `https://app.example.com,https://staging.example.com`; required in production, narrow Vite `5173`/`5174` defaults in development), `AI_PROVIDER_PRIORITY`, `AI_PROVIDER_TIMEOUT_MS`, `AI_TOTAL_DEADLINE_MS`, `GEMINI_MODEL`, `GROQ_MODEL`.
 - Client optional: `VITE_API_URL` (defaults to `http://localhost:5001`).
 
 
@@ -69,3 +69,32 @@ CareerAI is an AI-powered job application tracking and career management workspa
   - Added HMAC-signed `structuredFactsToken` (`server/src/utils/structuredFactsUtils.js`) bound to `userId` and SHA-256 resume text hash across `resumeController.js` and `jobMatchController.js` so initial feedback, progressive loading, and retries preserve recovered PDF annotation link facts safely without trusting raw client payloads.
 - **Frontend UI & Parse Readiness Naming**:
   - Renamed user-facing ATS Compatibility display to **Parse Readiness (Beta)** across `ResumeAnalyzer.jsx`, `Dashboard.jsx`, and `AIInsights.jsx`, updated `AssessmentScoreCard.jsx` and `assessmentAdapters.js` to show score ranges vs exact scores consistently across all three assessments without averaging or converting older unranged cached scores into exact scores.
+
+
+## Phase 1.2.8B — Advanced PDF Parsing & Parse Readiness Architecture (`ats-compatibility-v1.4.0`)
+- **Single-Instance PDF.js Geometry & Operator Inspection (`server/src/services/ats/pdfExtractionService.js`)**:
+  - Reuses the single `PDFParse` instance via `await parser.load()` (accessing `pdfjs-dist@5.4.296` `page.getTextContent()` and `page.getOperatorList()` with `finally { await parser.destroy(); }`), extracting viewport-transformed text coordinates (`viewport.transform * item.transform`), ascent/descent, page rotation, and page type classification (`text`, `short_text`, `blank`, `image_only`, `vector_outlined`, `unknown`) with explicit bounds (`MAX_LAYOUT_SCAN_PAGES = 10`, `MAX_TEXT_ITEMS_PER_PAGE = 6000`, `MAX_TOTAL_TEXT_ITEMS = 30000`) and zero persistent storage or PII logging.
+- **Coordinate Layout & Structured Field Engines (`layoutAssessmentService.js`, `fieldAssociationService.js`, `atsCompatibilityEngine.js`)**:
+  - `layoutAssessmentService.js` performs baseline/superscript line grouping, running header/footer detection, coordinate-split word continuity analysis, stream-adjacency column/table reading-order verification, bounded sweep-line text overlap detection (`MAX_OVERLAP_COMPARISONS = 80000`), and boundary/inversion integrity checks (`lay_visual_alignment`, labeled `"Text Positioning & Boundary Integrity"` in `client/src/lib/assessmentAdapters.js`).
+  - `fieldAssociationService.js` pairs Education/Experience/Project/Certification entries with right-aligned and adjacent-line dates, multiline titles, expected graduation markers, and cross-entry boundary ambiguity warnings while preserving raw extraction order for downstream Resume Quality and Job Match engines.
+
+
+## Phase 1.2.8C — Focused Security, Eligibility & Calibration Updates (`v1.4.x` Engines)
+- **Application Security & CORS (`server/src/controllers/applicationController.js`, `server/src/config/corsConfig.js`, `server/src/app.js`, `client/src/lib/applicationPayload.js`)**:
+  - Added strict allowlist payload validation, `$`-operator/protected-field/nested-object/impossible-calendar-date rejection, strict 24-hex ObjectId checks, explicit `{ $set }` updates, and shared client sanitizer across `Applications.jsx`, `ApplicationModal.jsx`, and `SaveApplicationModal.jsx`.
+  - Moved Express app creation to `createApp()` (`app.js`) with environment-driven `CORS_ALLOWED_ORIGINS` strict origin validation (allowing `Content-Type`, `Authorization`, `x-timezone` headers with `credentials: true` and fail-closed production defaults).
+- **Deterministic Engine Calibrations (`ats-compatibility-v1.4.1`, `resume-quality-v1.4.0`, `job-match-v1.4.0`)**:
+  - `scoreTransparencyUtils.js`: Strictly rejects non-finite or non-numeric inputs (`null`, booleans, arrays, strings, objects) before invariant math and preserves `null` totals cleanly in `assessmentAdapters.js` / `AssessmentScoreCard.jsx`.
+  - `qualificationMatcher.js` & `eligibilityAssessment.js`: Evaluates each candidate degree entry separately, enforcing discipline mismatch eligibility, separating generic STEM/mechanical branches from CS unless `"related field"` is stated, and leaving ambiguous/omitted fields as `Insufficient evidence`.
+  - `skillEvidenceAssessment.js` & `technicalSkillMatcher.js`: Splits skill clauses cleanly across sentence boundaries without breaking `.js` skill tokens, numbers, or abbreviations, eliminating unlinked keyword-stuffing credit (`BUG-39`).
+  - `jobRequirementParser.js`, `jobMatchEngine.js` & `JobMatcher.jsx`: Added conservative full-stack, auth/RBAC, database operations, and maintenance/bug-fix verb-object responsibility checks plus additive `requiredSkillsSummary` distinguishing group presence from weighted technical evidence.
+
+
+## Phase 1.2.8D — Final Acceptance, Session Isolation, Auth Hardening & CI Readiness
+- **Cross-User Session Isolation (`client/src/services/api.js`, `ResumeContext.jsx`, `AppLayout.jsx`, `Sidebar.jsx`, `Dashboard.jsx`, `ResumeAnalyzer.jsx`, `JobMatcher.jsx`, `AICareer.jsx`)**:
+  - `api.js` emits lifecycle session change events on explicit logout, HTTP `401` expiration, and account switches (`setAuthSession` / `clearAuthStorage`); `ResumeContext.jsx` tracks a monotonic `sessionEpoch` and `registerAbortCallback` hook so async `ResumeAnalyzer`, `JobMatcher`, and `AICareer` operations abort cleanly and ignore late responses across session switches.
+  - `AppLayout.jsx` keys `ErrorBoundary` and `<Outlet />` by `sessionEpoch`; `Dashboard.jsx` namespaces dismissed career notifications per user (`dismissedCareerNotifications_<userId>`) while keeping theme/sidebar preferences intact.
+- **Auth Validation & Log Hygiene (`server/src/controllers/authController.js`)**:
+  - Rejects non-string/nested-object/array auth inputs (`400`), preserves un-trimmed password checks while normalizing emails, enforces `>= 6` characters and `<= 72` UTF-8 bytes (bcrypt ceiling) consistently on `register` and `changePassword`, returns unified `"Invalid email or password"` (`401`) on failed logins, and logs only sanitized `error?.name` / `error?.code` metadata.
+- **Repository Hygiene & CI (`.gitignore`, `server/.env.example`, `client/.env.example`, `.github/workflows/ci.yml`, `README.md`)**:
+  - Preserved scoring engine freeze (`ats-compatibility-v1.4.1`, `resume-quality-v1.4.0`, `job-match-v1.4.0`), added placeholder `.env.example` templates with `!.env.example` in `.gitignore`, added non-destructive Node 22 GitHub Actions CI (`contents: read`), and documented portfolio overview and verified metrics in `README.md`.

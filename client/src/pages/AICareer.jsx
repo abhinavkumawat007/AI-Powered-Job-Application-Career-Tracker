@@ -10,9 +10,11 @@ import {
 import api from "../services/api";
 import { toDisplayText } from "../lib/safeRender";
 import { getBrowserTimezone } from "../lib/assessmentAdapters";
+import { useResumeSession } from "../context/ResumeContext";
 import SafeMarkdown from "../components/common/SafeMarkdown";
 
 function AICareer() {
+  const { getSessionEpoch, registerAbortCallback } = useResumeSession();
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -21,12 +23,30 @@ function AICareer() {
   const [aiLoading, setAiLoading] = useState(false);
 
   const inFlightRef = useRef(false);
+  const abortRef = useRef(null);
+
+  useEffect(() => {
+    return registerAbortCallback(() => {
+      abortRef.current?.abort();
+      inFlightRef.current = false;
+    });
+  }, [registerAbortCallback]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const handleAskAI = async () => {
     if (inFlightRef.current || !question.trim() || aiLoading) return;
 
     const currentQuestion = question.trim();
+    const startedEpoch = getSessionEpoch();
     inFlightRef.current = true;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     const userMessage = {
       role: "user",
@@ -38,10 +58,16 @@ function AICareer() {
     setAiLoading(true);
 
     try {
-      const response = await api.post("/api/ai/career", {
-        question: currentQuestion,
-        timezone: getBrowserTimezone(),
-      });
+      const response = await api.post(
+        "/api/ai/career",
+        {
+          question: currentQuestion,
+          timezone: getBrowserTimezone(),
+        },
+        { signal: controller.signal }
+      );
+
+      if (startedEpoch !== getSessionEpoch()) return;
 
       const answerText = toDisplayText(
         response.data?.answer,
@@ -56,6 +82,13 @@ function AICareer() {
 
       setMessages((prev) => [...prev, aiMessage]);
     } catch (error) {
+      if (
+        error?.name === "CanceledError" ||
+        error?.code === "ERR_CANCELED" ||
+        startedEpoch !== getSessionEpoch()
+      ) {
+        return;
+      }
       const errMessage =
         error.response?.data?.message ||
         "Sorry, I couldn't process your request right now. Please try again.";
@@ -69,8 +102,10 @@ function AICareer() {
         },
       ]);
     } finally {
-      setAiLoading(false);
-      inFlightRef.current = false;
+      if (startedEpoch === getSessionEpoch()) {
+        setAiLoading(false);
+        inFlightRef.current = false;
+      }
     }
   };
 

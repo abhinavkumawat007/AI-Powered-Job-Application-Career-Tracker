@@ -48,6 +48,7 @@ const normalizeExtractionInput = (input) => {
 const aggregateJobMatchAssessment = ({
   criteria,
   requirementEvaluations = [],
+  requiredSkillsSummary = null,
   durationSummary = {},
   eligibility = {
     status: ELIGIBILITY_STATUS.NOT_SPECIFIED,
@@ -182,6 +183,7 @@ const aggregateJobMatchAssessment = ({
       assessableWeight: roundTwo(c.assessableWeight),
       earnedPoints: roundTwo(c.earnedPoints),
     })),
+    requiredSkillsSummary,
     requirementEvidence: requirementEvaluations,
     unverifiedRequirements,
     inapplicableCategories,
@@ -340,6 +342,7 @@ const evaluateJobMatch = (resumeInput, jobDescription, { now = new Date() } = {}
   return aggregateJobMatchAssessment({
     criteria: allCriteria,
     requirementEvaluations,
+    requiredSkillsSummary: techResult.requiredResult.summary || null,
     durationSummary: expResult.durationSummary,
     eligibility,
     meaningfulInputPassed: true,

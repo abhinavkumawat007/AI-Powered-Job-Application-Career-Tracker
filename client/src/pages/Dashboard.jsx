@@ -19,6 +19,11 @@ import AIInsights from "../components/dashboard/AIInsights";
 import RecentApplications from "../components/dashboard/RecentApplications";
 
 function Dashboard() {
+  const user = getStoredUser() || { name: "there" };
+  const userId = user.id || user._id || null;
+  const firstName = user.name?.split(" ")[0] || "there";
+  const notifStorageKey = `dismissedCareerNotifications_${userId || "guest"}`;
+
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showApplicationModal, setShowApplicationModal] = useState(false);
@@ -27,16 +32,13 @@ function Dashboard() {
     () => {
       try {
         return JSON.parse(
-          localStorage.getItem("dismissedCareerNotifications") || "[]"
+          localStorage.getItem(notifStorageKey) || "[]"
         );
       } catch {
         return [];
       }
     }
   );
-
-  const user = getStoredUser() || { name: "there" };
-  const firstName = user.name?.split(" ")[0] || "there";
 
   useEffect(() => {
     let active = true;
@@ -61,7 +63,7 @@ function Dashboard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [userId]);
 
   const totalApplications = applications.length;
 
@@ -73,7 +75,7 @@ function Dashboard() {
     (application) => application.status?.toLowerCase() === "offer"
   ).length;
 
-  const assessmentSummary = readVersionedAssessmentSummary(user.id);
+  const assessmentSummary = readVersionedAssessmentSummary(userId);
   const scoreDisplay = getDashboardScoreDisplay({
     summary: assessmentSummary,
   });
@@ -155,7 +157,7 @@ function Dashboard() {
 
     setDismissedNotificationKeys(updatedKeys);
     localStorage.setItem(
-      "dismissedCareerNotifications",
+      notifStorageKey,
       JSON.stringify(updatedKeys)
     );
     setShowNotifications(false);

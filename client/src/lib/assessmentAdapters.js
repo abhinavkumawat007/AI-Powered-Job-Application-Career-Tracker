@@ -13,7 +13,7 @@ export const CRITERION_LABELS = {
   lay_column_interleaving: "Multi-Column Layout Safety",
   lay_extraction_sequence: "Reading Order Sequence",
   lay_overlapping_text: "Overlapping Text Check",
-  lay_visual_alignment: "Visual Layout Alignment",
+  lay_visual_alignment: "Text Positioning & Boundary Integrity",
   cnt_email: "Email Address Extraction",
   cnt_phone: "Phone Number Parsing",
   cnt_profile_links: "Profile & Portfolio Links",
@@ -66,24 +66,37 @@ export function getCriterionLabel(id, fallbackLabel = "") {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+const STRICT_NUMERIC_STR_REGEX = /^-?\d+(?:\.\d+)?$/;
+
+function parseStrictNumericInput(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed || !STRICT_NUMERIC_STR_REGEX.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 /**
  * Safely normalizes a nullable score (0–100).
- * Preserves legitimate 0 scores and preserves null (never coerces null -> 0).
+ * Preserves legitimate 0 scores and preserves null (never coerces null, booleans, arrays, or objects -> 0).
  */
 export function toNullableScore(value) {
-  if (value === null || value === undefined || value === "") return null;
-  const num = Number(value);
-  if (!Number.isFinite(num)) return null;
+  const num = parseStrictNumericInput(value);
+  if (num === null) return null;
   return Math.min(100, Math.max(0, Math.round(num)));
 }
 
 /**
- * Safely parses a finite non-negative number while allowing zero.
+ * Safely parses a finite number while rejecting null, undefined, booleans, arrays, objects, and non-numeric strings.
  */
 export function toFiniteNumber(value, fallback = 0) {
-  if (value === null || value === undefined || value === "") return fallback;
-  const num = Number(value);
-  if (!Number.isFinite(num)) return fallback;
+  const num = parseStrictNumericInput(value);
+  if (num === null) return fallback;
   return Math.round(num * 100) / 100;
 }
 
@@ -242,20 +255,26 @@ export function normalizeATSCompatibility(raw) {
     criticalExtractionPassed: Boolean(raw.criticalExtractionPassed),
     totals: {
       maxPossibleWeight: toFiniteNumber(totals.maxPossibleWeight, 100),
-      totalApplicableWeight: toFiniteNumber(totals.totalApplicableWeight, 0),
-      assessableApplicableWeight: toFiniteNumber(totals.assessableApplicableWeight, 0),
-      rawEarnedPoints: toFiniteNumber(totals.rawEarnedPoints, 0),
+      totalApplicableWeight: toFiniteNumber(totals.totalApplicableWeight, null),
+      assessableApplicableWeight: toFiniteNumber(totals.assessableApplicableWeight, null),
+      rawEarnedPoints: toFiniteNumber(totals.rawEarnedPoints, null),
       confirmedEarnedPoints: toFiniteNumber(
         totals.confirmedEarnedPoints,
-        toFiniteNumber(totals.rawEarnedPoints, 0)
+        toFiniteNumber(totals.rawEarnedPoints, null)
       ),
       unverifiedWeight: toFiniteNumber(
         totals.unverifiedWeight,
-        Math.max(
-          0,
-          toFiniteNumber(totals.totalApplicableWeight, 0) -
-            toFiniteNumber(totals.assessableApplicableWeight, 0)
-        )
+        toFiniteNumber(totals.totalApplicableWeight, null) !== null &&
+          toFiniteNumber(totals.assessableApplicableWeight, null) !== null
+          ? Math.max(
+              0,
+              Math.round(
+                (toFiniteNumber(totals.totalApplicableWeight, 0) -
+                  toFiniteNumber(totals.assessableApplicableWeight, 0)) *
+                  100
+              ) / 100
+            )
+          : null
       ),
     },
     breakdown: normalizeBreakdownMap(raw.breakdown),
@@ -315,20 +334,26 @@ export function normalizeResumeQuality(raw) {
     },
     totals: {
       maxPossibleWeight: toFiniteNumber(totals.maxPossibleWeight, 100),
-      applicableWeight: toFiniteNumber(totals.applicableWeight, 0),
-      assessableWeight: toFiniteNumber(totals.assessableWeight, 0),
-      rawEarnedPoints: toFiniteNumber(totals.rawEarnedPoints, 0),
+      applicableWeight: toFiniteNumber(totals.applicableWeight, null),
+      assessableWeight: toFiniteNumber(totals.assessableWeight, null),
+      rawEarnedPoints: toFiniteNumber(totals.rawEarnedPoints, null),
       confirmedEarnedPoints: toFiniteNumber(
         totals.confirmedEarnedPoints,
-        toFiniteNumber(totals.rawEarnedPoints, 0)
+        toFiniteNumber(totals.rawEarnedPoints, null)
       ),
       unverifiedWeight: toFiniteNumber(
         totals.unverifiedWeight,
-        Math.max(
-          0,
-          toFiniteNumber(totals.applicableWeight, 0) -
-            toFiniteNumber(totals.assessableWeight, 0)
-        )
+        toFiniteNumber(totals.applicableWeight, null) !== null &&
+          toFiniteNumber(totals.assessableWeight, null) !== null
+          ? Math.max(
+              0,
+              Math.round(
+                (toFiniteNumber(totals.applicableWeight, 0) -
+                  toFiniteNumber(totals.assessableWeight, 0)) *
+                  100
+              ) / 100
+            )
+          : null
       ),
     },
     breakdown: normalizeBreakdownMap(raw.breakdown),
@@ -415,24 +440,44 @@ export function normalizeJobMatchAssessment(raw) {
     isSparseJd: Boolean(raw.isSparseJd),
     totals: {
       maxPossibleWeight: toFiniteNumber(totals.maxPossibleWeight, 100),
-      applicableWeight: toFiniteNumber(totals.applicableWeight, 0),
-      assessableWeight: toFiniteNumber(totals.assessableWeight, 0),
-      rawEarnedPoints: toFiniteNumber(totals.rawEarnedPoints, 0),
+      applicableWeight: toFiniteNumber(totals.applicableWeight, null),
+      assessableWeight: toFiniteNumber(totals.assessableWeight, null),
+      rawEarnedPoints: toFiniteNumber(totals.rawEarnedPoints, null),
       confirmedEarnedPoints: toFiniteNumber(
         totals.confirmedEarnedPoints,
-        toFiniteNumber(totals.rawEarnedPoints, 0)
+        toFiniteNumber(totals.rawEarnedPoints, null)
       ),
       unverifiedWeight: toFiniteNumber(
         totals.unverifiedWeight,
-        Math.max(
-          0,
-          toFiniteNumber(totals.applicableWeight, 0) -
-            toFiniteNumber(totals.assessableWeight, 0)
-        )
+        toFiniteNumber(totals.applicableWeight, null) !== null &&
+          toFiniteNumber(totals.assessableWeight, null) !== null
+          ? Math.max(
+              0,
+              Math.round(
+                (toFiniteNumber(totals.applicableWeight, 0) -
+                  toFiniteNumber(totals.assessableWeight, 0)) *
+                  100
+              ) / 100
+            )
+          : null
       ),
     },
     breakdown: normalizeBreakdownMap(raw.breakdown),
     criteria: normalizeCriterionChecks(raw.criteria),
+    requiredSkillsSummary:
+      raw.requiredSkillsSummary && typeof raw.requiredSkillsSummary === "object"
+        ? {
+            totalRequiredGroups: toFiniteNumber(raw.requiredSkillsSummary.totalRequiredGroups, 0),
+            groupsWithDetectedEvidence: toFiniteNumber(raw.requiredSkillsSummary.groupsWithDetectedEvidence, 0),
+            fullySatisfiedGroups: toFiniteNumber(raw.requiredSkillsSummary.fullySatisfiedGroups, 0),
+            partiallySatisfiedGroups: toFiniteNumber(raw.requiredSkillsSummary.partiallySatisfiedGroups, 0),
+            practicalEvidenceGroups: toFiniteNumber(raw.requiredSkillsSummary.practicalEvidenceGroups, 0),
+            declarationOnlyGroups: toFiniteNumber(raw.requiredSkillsSummary.declarationOnlyGroups, 0),
+            missingGroups: toFiniteNumber(raw.requiredSkillsSummary.missingGroups, 0),
+            unverifiedGroups: toFiniteNumber(raw.requiredSkillsSummary.unverifiedGroups, 0),
+            weightedScorePercent: toNullableScore(raw.requiredSkillsSummary.weightedScorePercent),
+          }
+        : null,
     requirementEvidence,
     unverifiedRequirements: normalizeUnverifiedOrInapplicableList(raw.unverifiedRequirements),
     inapplicableCategories: normalizeUnverifiedOrInapplicableList(raw.inapplicableCategories),

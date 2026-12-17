@@ -17,6 +17,7 @@ import {
   extractPriorityImprovements,
   getDashboardScoreDisplay,
 } from "../src/lib/assessmentAdapters.js";
+import { buildApplicationPayload } from "../src/lib/applicationPayload.js";
 
 test("Numeric helpers preserve legitimate 0 and preserve null (never coerce null -> 0)", () => {
   assert.equal(toNullableScore(0), 0);
@@ -250,4 +251,89 @@ test("Phase 1.2.8A: normalizes exact vs non-exact score ranges across all assess
   assert.equal(rangedV1Dash.hasLegacyUnrangedV1, false);
   assert.equal(rangedV1Dash.atsDisplay, "92–100");
   assert.equal(rangedV1Dash.qualityDisplay, "86–90");
+});
+
+test("Phase 1.2.8C: rejects booleans/arrays/objects in numeric helpers, preserves null totals & normalizes requiredSkillsSummary", () => {
+  for (const invalid of [null, undefined, "", "abc", true, false, [], [10], {}, Number.NaN, Infinity]) {
+    assert.equal(toNullableScore(invalid), null, `Expected null for ${String(invalid)}`);
+    assert.equal(toFiniteNumber(invalid, null), null, `Expected null fallback for ${String(invalid)}`);
+  }
+
+  const invalidAts = normalizeATSCompatibility({
+    score: null,
+    assessmentStatus: "insufficient_evidence",
+    totals: { confirmedEarnedPoints: null, rawEarnedPoints: null, applicableWeight: null, assessableWeight: null, unverifiedWeight: null },
+  });
+  assert.equal(invalidAts.score, null);
+  assert.equal(invalidAts.totals.confirmedEarnedPoints, null);
+  assert.equal(invalidAts.totals.totalApplicableWeight, null);
+  assert.equal(invalidAts.totals.unverifiedWeight, null);
+
+  const jm = normalizeJobMatchAssessment({
+    score: 70,
+    assessmentStatus: "completed",
+    assessmentCoverage: 100,
+    requiredSkillsSummary: {
+      totalRequiredGroups: 5,
+      groupsWithDetectedEvidence: 4,
+      fullySatisfiedGroups: 2,
+      partiallySatisfiedGroups: 2,
+      practicalEvidenceGroups: 3,
+      declarationOnlyGroups: 1,
+      missingGroups: 1,
+      unverifiedGroups: 0,
+      weightedScorePercent: 68,
+    },
+  });
+  assert.equal(jm.requiredSkillsSummary.totalRequiredGroups, 5);
+  assert.equal(jm.requiredSkillsSummary.groupsWithDetectedEvidence, 4);
+  assert.equal(jm.requiredSkillsSummary.declarationOnlyGroups, 1);
+  assert.equal(jm.requiredSkillsSummary.weightedScorePercent, 68);
+});
+
+test("Phase 1.2.8C: buildApplicationPayload strips protected/server fields and handles create vs update dates", () => {
+  const created = buildApplicationPayload(
+    {
+      _id: "507f1f77bcf86cd799439099",
+      user: "attacker",
+      company: "  Orbit Labs ",
+      role: " Backend Dev ",
+      appliedDate: "",
+      interviewDate: "",
+      deadline: "",
+      notes: " First note ",
+    },
+    { mode: "create" }
+  );
+  assert.equal("_id" in created, false);
+  assert.equal("user" in created, false);
+  assert.equal(created.company, "Orbit Labs");
+  assert.equal(created.status, "Applied");
+  assert.equal("appliedDate" in created, false);
+  assert.equal("interviewDate" in created, false);
+
+  const updated = buildApplicationPayload(
+    {
+      _id: "507f1f77bcf86cd799439099",
+      user: "507f1f77bcf86cd799439011",
+      createdAt: "2026-01-01",
+      updatedAt: "2026-01-02",
+      __v: 0,
+      company: "Orbit Systems",
+      role: "Backend Engineer",
+      status: "Interview",
+      appliedDate: "2026-12-01",
+      interviewDate: "",
+      deadline: "2026-12-30",
+    },
+    { mode: "update" }
+  );
+  assert.equal("_id" in updated, false);
+  assert.equal("user" in updated, false);
+  assert.equal("createdAt" in updated, false);
+  assert.equal("updatedAt" in updated, false);
+  assert.equal("__v" in updated, false);
+  assert.equal(updated.appliedDate, "2026-12-01");
+  assert.equal(updated.interviewDate, null);
+  assert.equal(updated.deadline, "2026-12-30");
 });

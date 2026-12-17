@@ -2,9 +2,21 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 
-// ======================================================
-// TOKEN
-// ======================================================
+const BCRYPT_MAX_BYTES = 72;
+const MIN_PASSWORD_LENGTH = 6;
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const isPlainObject = (val) => {
+  if (val === null || typeof val !== "object" || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+};
+
+const safeAuthLog = (label, error) => {
+  const errType = error?.name || "Error";
+  const errCode = error?.code ? ` code=${error.code}` : "";
+  console.error(`${label}: ${errType}${errCode}`);
+};
 
 const generateToken = (userId) => {
   return jwt.sign(
@@ -19,39 +31,73 @@ const generateToken = (userId) => {
 // ======================================================
 // REGISTER
 // ======================================================
-
 const register = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
-
-    if (!name || !email || !password) {
+    if (!isPlainObject(req.body)) {
       return res.status(400).json({
         success: false,
-        message:
-          "Please provide name, email and password",
+        message: "Request body must be a JSON object.",
       });
     }
 
-    const existingUser = await User.findOne({
-      email: email.toLowerCase().trim(),
-    });
+    const { name, email, password } = req.body;
 
+    if (
+      typeof name !== "string" ||
+      typeof email !== "string" ||
+      typeof password !== "string"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide valid name, email and password strings.",
+      });
+    }
+
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanName || !cleanEmail || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide name, email and password",
+      });
+    }
+
+    if (!BASIC_EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid email address.",
+      });
+    }
+
+    // Do NOT trim or silently modify passwords; enforce min length and bcrypt's 72-byte ceiling
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+      });
+    }
+
+    if (Buffer.byteLength(password, "utf8") > BCRYPT_MAX_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: `Password must not exceed ${BCRYPT_MAX_BYTES} bytes`,
+      });
+    }
+
+    const existingUser = await User.findOne({ email: cleanEmail });
     if (existingUser) {
       return res.status(409).json({
         success: false,
-        message:
-          "An account with this email already exists",
+        message: "An account with this email already exists",
       });
     }
 
-    const hashedPassword = await bcrypt.hash(
-      password,
-      12
-    );
+    const hashedPassword = await bcrypt.hash(password, 12);
 
     const user = await User.create({
-      name: name.trim(),
-      email: email.toLowerCase().trim(),
+      name: cleanName,
+      email: cleanEmail,
       password: hashedPassword,
     });
 
@@ -69,7 +115,19 @@ const register = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Register error:", error);
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "An account with this email already exists",
+      });
+    }
+    if (error?.name === "ValidationError") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid registration data.",
+      });
+    }
+    safeAuthLog("Register error", error);
 
     return res.status(500).json({
       success: false,
@@ -81,23 +139,33 @@ const register = async (req, res) => {
 // ======================================================
 // LOGIN
 // ======================================================
-
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
+    if (!isPlainObject(req.body)) {
       return res.status(400).json({
         success: false,
-        message:
-          "Please provide email and password",
+        message: "Request body must be a JSON object.",
       });
     }
 
-    const user = await User.findOne({
-      email: email.toLowerCase().trim(),
-    });
+    const { email, password } = req.body;
 
+    if (typeof email !== "string" || typeof password !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide valid email and password strings.",
+      });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide email and password",
+      });
+    }
+
+    const user = await User.findOne({ email: cleanEmail });
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -105,11 +173,8 @@ const login = async (req, res) => {
       });
     }
 
-    const passwordMatch = await bcrypt.compare(
-      password,
-      user.password
-    );
-
+    // Do NOT trim password so exact characters/spaces match existing stored hashes
+    const passwordMatch = await bcrypt.compare(password, user.password);
     if (!passwordMatch) {
       return res.status(401).json({
         success: false,
@@ -131,7 +196,7 @@ const login = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Login error:", error);
+    safeAuthLog("Login error", error);
 
     return res.status(500).json({
       success: false,
@@ -143,12 +208,9 @@ const login = async (req, res) => {
 // ======================================================
 // GET PROFILE
 // ======================================================
-
 const getProfile = async (req, res) => {
   try {
-    const user = await User.findById(
-      req.user._id
-    ).select("-password");
+    const user = await User.findById(req.user._id).select("-password");
 
     if (!user) {
       return res.status(404).json({
@@ -162,10 +224,7 @@ const getProfile = async (req, res) => {
       user,
     });
   } catch (error) {
-    console.error(
-      "Get profile error:",
-      error
-    );
+    safeAuthLog("Get profile error", error);
 
     return res.status(500).json({
       success: false,
@@ -177,22 +236,38 @@ const getProfile = async (req, res) => {
 // ======================================================
 // UPDATE PROFILE
 // ======================================================
-
 const updateProfile = async (req, res) => {
   try {
-    const {
-      name,
-      headline,
-      location,
-      skills,
-      github,
-      linkedin,
-    } = req.body;
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        success: false,
+        message: "Request body must be a JSON object.",
+      });
+    }
 
-    const user = await User.findById(
-      req.user._id
-    );
+    const { name, headline, location, skills, github, linkedin } = req.body;
 
+    for (const [key, val] of Object.entries({ name, headline, location, github, linkedin })) {
+      if (val !== undefined && typeof val !== "string") {
+        return res.status(400).json({
+          success: false,
+          message: `Profile field '${key}' must be a string.`,
+        });
+      }
+    }
+
+    if (
+      skills !== undefined &&
+      typeof skills !== "string" &&
+      !(Array.isArray(skills) && skills.every((s) => typeof s === "string"))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Profile field 'skills' must be a string or array of strings.",
+      });
+    }
+
+    const user = await User.findById(req.user._id);
     if (!user) {
       return res.status(404).json({
         success: false,
@@ -201,42 +276,28 @@ const updateProfile = async (req, res) => {
     }
 
     if (name !== undefined) {
-      user.name = String(name).trim();
+      const cleanName = name.trim();
+      if (!cleanName) {
+        return res.status(400).json({
+          success: false,
+          message: "Name cannot be empty.",
+        });
+      }
+      user.name = cleanName;
     }
 
-    user.profile.headline =
-      headline !== undefined
-        ? String(headline).trim()
-        : user.profile.headline;
-
-    user.profile.location =
-      location !== undefined
-        ? String(location).trim()
-        : user.profile.location;
-
-    user.profile.github =
-      github !== undefined
-        ? String(github).trim()
-        : user.profile.github;
-
-    user.profile.linkedin =
-      linkedin !== undefined
-        ? String(linkedin).trim()
-        : user.profile.linkedin;
+    if (headline !== undefined) user.profile.headline = headline.trim();
+    if (location !== undefined) user.profile.location = location.trim();
+    if (github !== undefined) user.profile.github = github.trim();
+    if (linkedin !== undefined) user.profile.linkedin = linkedin.trim();
 
     if (skills !== undefined) {
-      if (Array.isArray(skills)) {
-        user.profile.skills = skills
-          .map((skill) =>
-            String(skill).trim()
-          )
-          .filter(Boolean);
-      } else {
-        user.profile.skills = String(skills)
-          .split(",")
-          .map((skill) => skill.trim())
-          .filter(Boolean);
-      }
+      user.profile.skills = Array.isArray(skills)
+        ? skills.map((skill) => skill.trim()).filter(Boolean)
+        : skills
+            .split(",")
+            .map((skill) => skill.trim())
+            .filter(Boolean);
     }
 
     await user.save();
@@ -252,10 +313,13 @@ const updateProfile = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error(
-      "Update profile error:",
-      error
-    );
+    if (error?.name === "ValidationError") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid profile values.",
+      });
+    }
+    safeAuthLog("Update profile error", error);
 
     return res.status(500).json({
       success: false,
@@ -267,34 +331,46 @@ const updateProfile = async (req, res) => {
 // ======================================================
 // CHANGE PASSWORD
 // ======================================================
-
 const changePassword = async (req, res) => {
   try {
-    const {
-      currentPassword,
-      newPassword,
-    } = req.body;
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({
+        success: false,
+        message: "Request body must be a JSON object.",
+      });
+    }
+
+    const { currentPassword, newPassword } = req.body;
+
+    if (typeof currentPassword !== "string" || typeof newPassword !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "Current password and new password must be strings",
+      });
+    }
 
     if (!currentPassword || !newPassword) {
       return res.status(400).json({
         success: false,
-        message:
-          "Current password and new password are required",
+        message: "Current password and new password are required",
       });
     }
 
-    if (newPassword.length < 6) {
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({
         success: false,
-        message:
-          "New password must be at least 6 characters",
+        message: `New password must be at least ${MIN_PASSWORD_LENGTH} characters`,
       });
     }
 
-    const user = await User.findById(
-      req.user._id
-    );
+    if (Buffer.byteLength(newPassword, "utf8") > BCRYPT_MAX_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: `New password must not exceed ${BCRYPT_MAX_BYTES} bytes`,
+      });
+    }
 
+    const user = await User.findById(req.user._id);
     if (!user) {
       return res.status(404).json({
         success: false,
@@ -302,12 +378,7 @@ const changePassword = async (req, res) => {
       });
     }
 
-    const passwordMatch =
-      await bcrypt.compare(
-        currentPassword,
-        user.password
-      );
-
+    const passwordMatch = await bcrypt.compare(currentPassword, user.password);
     if (!passwordMatch) {
       return res.status(401).json({
         success: false,
@@ -315,21 +386,15 @@ const changePassword = async (req, res) => {
       });
     }
 
-    user.password =
-      await bcrypt.hash(newPassword, 12);
-
+    user.password = await bcrypt.hash(newPassword, 12);
     await user.save();
 
     return res.json({
       success: true,
-      message:
-        "Password changed successfully",
+      message: "Password changed successfully",
     });
   } catch (error) {
-    console.error(
-      "Change password error:",
-      error
-    );
+    safeAuthLog("Change password error", error);
 
     return res.status(500).json({
       success: false,
@@ -338,11 +403,9 @@ const changePassword = async (req, res) => {
   }
 };
 
-// ======================================================
-// EXPORT
-// ======================================================
-
 module.exports = {
+  BCRYPT_MAX_BYTES,
+  MIN_PASSWORD_LENGTH,
   register,
   login,
   getProfile,

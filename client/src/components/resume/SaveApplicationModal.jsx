@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Briefcase, X } from "lucide-react";
 import api from "../../services/api";
+import { buildApplicationPayload } from "../../lib/applicationPayload";
 
 const INITIAL_FORM = {
   company: "",
@@ -54,16 +55,15 @@ function SaveApplicationModal({ onClose, onSaved, initialValues = null }) {
       setError("");
       setSuccess("");
 
-      const response = await api.post("/api/applications", {
-        company: form.company.trim(),
-        role: form.role.trim(),
-        location: form.location.trim(),
-        salary: form.salary.trim(),
-        jobUrl: form.jobUrl.trim(),
-        notes: form.notes.trim(),
-        status: "Applied",
-        source: "Job Match",
-      });
+      const payload = buildApplicationPayload(
+        {
+          ...form,
+          status: "Applied",
+          source: "Job Match",
+        },
+        { mode: "create" }
+      );
+      const response = await api.post("/api/applications", payload);
 
       setSuccess("Application added successfully.");
       setForm(INITIAL_FORM);

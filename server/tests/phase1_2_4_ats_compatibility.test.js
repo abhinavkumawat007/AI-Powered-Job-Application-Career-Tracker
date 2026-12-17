@@ -137,10 +137,17 @@ test("ATS Compatibility: parses well-structured single-column synthetic PDF with
   assert.ok(report.rawCoverage >= 75);
   assert.ok(report.score >= 90 && report.score <= 100);
 
-  // Verify unverified checks receive 0 automatic credit
+  // Real PDF coordinate geometry assesses overlap and positioning cleanly (0 unverified),
+  // whereas text-only fallback keeps the 2 geometry criteria Unverified.
   const unverified = report.checks.filter((c) => c.status === STATUS.UNVERIFIED);
-  assert.equal(unverified.length, 2);
-  for (const c of unverified) {
+  assert.equal(unverified.length, 0);
+
+  const textOnlyRep = evaluateATSCompatibility(makeTextExtraction(extraction.text), {
+    now: new Date("2026-12-16T10:00:00Z"),
+  });
+  const textUnverified = textOnlyRep.checks.filter((c) => c.status === STATUS.UNVERIFIED);
+  assert.equal(textUnverified.length, 2);
+  for (const c of textUnverified) {
     assert.equal(c.earnedPoints, 0);
   }
 
@@ -227,8 +234,33 @@ test("ATS Compatibility: empty, corrupted, and image-only PDFs fail safely with 
   assert.equal(badRep.score, null);
   assert.equal(badRep.assessmentStatus, "unreadable");
 
-  // 3. Image-only / blank text PDF (has 1 valid page, 0 extractable text)
-  const imageOnlyPdf = buildSyntheticPdfBuffer([[]]);
+  // 3. Blank PDF (0 extractable text and 0 image XObjects) -> status "empty", score null
+  const blankPdf = buildSyntheticPdfBuffer([[]]);
+  const blankExt = await extractPdfData(blankPdf);
+  assert.equal(blankExt.status, "empty");
+  assert.equal(blankExt.totalPages, 1);
+  assert.equal(blankExt.hasMeaningfulText, false);
+  const blankRep = evaluateATSCompatibility(blankExt);
+  assert.equal(blankRep.score, null);
+  assert.equal(blankRep.assessmentStatus, "unreadable");
+
+  // 4. Image-only scanned PDF with real XObject Image -> status "image_only", score null
+  const imageStream = "q 100 0 0 100 50 650 cm /Im0 Do Q";
+  const imageOnlyPdf = Buffer.from(
+    `%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >> endobj
+4 0 obj << /Length ${imageStream.length} >> stream
+${imageStream}
+endstream endobj
+5 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> stream
+\x00
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF`,
+    "latin1"
+  );
   const imgExt = await extractPdfData(imageOnlyPdf);
   assert.equal(imgExt.status, "image_only");
   assert.equal(imgExt.totalPages, 1);
@@ -236,6 +268,8 @@ test("ATS Compatibility: empty, corrupted, and image-only PDFs fail safely with 
   const imgRep = evaluateATSCompatibility(imgExt);
   assert.equal(imgRep.score, null);
   assert.equal(imgRep.assessmentStatus, "unreadable");
+  // File processing succeeded separately from lack of selectable text
+  assert.equal(imgRep.checks.find((c) => c.id === "fs_page_processing").status, STATUS.PASSED);
 
   // Controller returns 400 with additive atsCompatibility on image-only PDF
   const tmpPath = path.join(os.tmpdir(), `img-only-${Date.now()}.pdf`);

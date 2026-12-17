@@ -49,25 +49,33 @@ const assessMandatoryEligibility = ({
     }
   }
 
-  // 2. Mandatory Degree / Qualification / Completion status
+  // 2. Mandatory Degree / Qualification / Completion / Field eligibility (decoupled from numerical score)
   const degReq = qualificationResult.degreeRequirement;
   const degCrit = qualificationResult.criteria.find((c) => c.id === "edu_degree_pathway");
   if (degReq && degReq.priority === "required" && degCrit) {
-    if (degCrit.confirmedMismatch) {
+    const eligOutcome =
+      degCrit.eligibilityStatus ||
+      (degCrit.confirmedMismatch
+        ? "mismatch"
+        : degCrit.status === REQ_STATUS.UNVERIFIED
+        ? "insufficient_evidence"
+        : "met");
+
+    if (eligOutcome === "mismatch" || degCrit.confirmedMismatch) {
       checks.push({
         id: "elig_education",
         label: `Required ${degReq.level} qualification${degReq.requiresCompletedGraduation ? " (completed)" : ""}`,
         status: "mismatch",
         detail: degCrit.evidence,
       });
-    } else if (degCrit.status === REQ_STATUS.UNVERIFIED) {
+    } else if (eligOutcome === "insufficient_evidence" || degCrit.status === REQ_STATUS.UNVERIFIED) {
       checks.push({
         id: "elig_education",
         label: `Required ${degReq.level} qualification`,
         status: "insufficient_evidence",
         detail: degCrit.evidence,
       });
-    } else if (degCrit.status === REQ_STATUS.MATCHED || degCrit.status === REQ_STATUS.PARTIALLY_SUPPORTED) {
+    } else if (eligOutcome === "met") {
       const isExpected = Boolean(qualificationResult.candidateEdu?.isExpectedFuture);
       checks.push({
         id: "elig_education",

@@ -69,19 +69,25 @@ const CERTIFICATION_PATTERNS = [
   { key: "oracle_cert", label: "Oracle Java Certification", regex: /\boracle\s+certified\b/i },
 ];
 
-// Explicit engineering responsibilities taxonomy (taxonomy-based, not broad noun similarity)
+// Explicit engineering responsibilities taxonomy (conservative verb-object matching, not broad noun similarity)
 const RESPONSIBILITY_ACTIVITIES = [
   {
     key: "api_development",
-    label: "Web / backend API development",
-    jdRegex: /\b(?:build|design|develop|maintain|implement|architect)(?:ing)?\s+(?:[a-z0-9-]+\s+){0,4}(?:rest(?:ful)?\s*apis?|graphql\s*apis?|backend\s+(?:services?|endpoints?)|microservices?|server[- ]side\s+endpoints?|web\s+applications?)\b/i,
-    resumeRegex: /\b(?:built|designed|developed|engineered|implemented|architected|maintained)\s+(?:[a-z0-9+.#-]+\s+){0,5}(?:rest(?:ful)?\s*apis?|graphql\s*apis?|apis?|endpoints?|routes?|backend\s+services?|microservices?|web\s+applications?)\b/i,
+    label: "Full-stack, web & backend API development",
+    jdRegex: /\b(?:build|design|develop|maintain|implement|architect|create)(?:ing)?\s+(?:[a-z0-9+.#-]+\s+){0,5}(?:rest(?:ful)?\s*apis?|graphql\s*apis?|backend\s+(?:services?|systems?|endpoints?|apis?)|microservices?|server[- ]side\s+endpoints?|full[- ]?stack\s+(?:web\s+)?(?:applications?|platforms?|systems?)|web\s+applications?)\b/i,
+    resumeRegex: /\b(?:built|designed|developed|engineered|implemented|architected|maintained|created)\s+(?:[a-z0-9+.#-]+\s+){0,6}(?:rest(?:ful)?\s*apis?|graphql\s*apis?|apis?|endpoints?|routes?|backend\s+(?:services?|systems?)|microservices?|full[- ]?stack\s+(?:[a-z0-9-]+\s+){0,3}(?:platform|application|app|system|web\s+app)|web\s+applications?)\b/i,
   },
   {
     key: "database_design",
-    label: "Database & backend data management",
-    jdRegex: /\b(?:design|model|optimize|manage|maintain|work\s+with)(?:ing)?\s+(?:[a-z0-9-]+\s+){0,4}(?:database\s+(?:schemas?|queries|models?)|databases?|sql\s+queries|relational\s+databases?|data\s+models?|indexing)\b/i,
-    resumeRegex: /\b(?:designed|modeled|normalized|optimized|indexed|migrated|wrote|built|worked\s+with)\s+(?:[a-z0-9+.#-]+\s+){0,5}(?:schemas?|databases?|sql\s+queries|queries|data\s+models?|migrations?|postgresql|mongodb|mysql|n\+1)\b/i,
+    label: "Database operations & backend data management",
+    jdRegex: /\b(?:design|model|optimize|manage|maintain|implement|perform|work\s+with)(?:ing)?\s+(?:[a-z0-9+.#-]+\s+){0,4}(?:database\s+(?:schemas?|queries|models?|operations?|services?|persistence)|databases?|sql\s+queries|relational\s+databases?|data\s+models?|indexing|crud\s+operations?)\b/i,
+    resumeRegex: /\b(?:designed|modeled|normalized|optimized|indexed|migrated|wrote|built|implemented|configured|integrated|queried|managed|worked\s+with)\s+(?:[a-z0-9+.#-]+\s+){0,6}(?:database\s+(?:schemas?|queries|operations?|persistence|services?)|schemas?|databases?|sql\s+queries|queries|data\s+models?|migrations?|row[- ]level\s+security|postgresql|mongodb|mysql|redis|supabase|n\+1)\b/i,
+  },
+  {
+    key: "auth_security",
+    label: "Authentication, authorization & access control",
+    jdRegex: /\b(?:implement|design|build|manage|secure|integrate)(?:ing)?\s+(?:[a-z0-9+.#-]+\s+){0,4}(?:authentication|authorization|access\s+control|rbac|role[- ]based\s+access|oauth|jwt\s+auth(?:entication)?|user\s+auth(?:entication)?)\b/i,
+    resumeRegex: /\b(?:implemented|designed|built|integrated|added|secured|configured)\s+(?:[a-z0-9+.#-]+\s+){0,5}(?:authentication|authorization|role[- ]based\s+access(?:\s+control)?|rbac|oauth|jwt(?:\s+auth(?:entication)?)?|email\s+verification\s+auth(?:entication)?|row[- ]level\s+security|password\s+hashing)\b/i,
   },
   {
     key: "frontend_development",
@@ -103,9 +109,9 @@ const RESPONSIBILITY_ACTIVITIES = [
   },
   {
     key: "debugging_optimization",
-    label: "Debugging, troubleshooting & optimization",
-    jdRegex: /\b(?:debug(?:ging)?|troubleshoot(?:ing)?|resolv(?:e|ing)|optimi(?:z|s)(?:e|ing))(?:\s+(?:and|or)\s+(?:debug(?:ging)?|troubleshoot(?:ing)?|resolv(?:e|ing)|optimi(?:z|s)(?:e|ing)))?\s+(?:[a-z0-9-]+\s+){0,3}(?:performance\s+bottlenecks?|production\s+issues?|application\s+issues?|bugs?|issues?|latency|memory\s+leaks?|defects?|reliability)\b/i,
-    resumeRegex: /\b(?:debugged|troubleshot|resolved|fixed|eliminated|optimized|reduced|profiled)\s+(?:[a-z0-9+.#-]+\s+){0,5}(?:bottlenecks?|race\s+conditions?|deadlocks?|latency|response\s+time|load\s+time|defects?|bugs?|issues?|memory\s+leaks?|queries)\b/i,
+    label: "Debugging, maintenance & performance optimization",
+    jdRegex: /\b(?:debug(?:ging)?|troubleshoot(?:ing)?|resolv(?:e|ing)|fix(?:ing)?|optimi(?:z|s)(?:e|ing)|maintain(?:ing)?)(?:\s+(?:and|or)\s+(?:debug(?:ging)?|troubleshoot(?:ing)?|resolv(?:e|ing)|fix(?:ing)?|optimi(?:z|s)(?:e|ing)|maintain(?:ing)?))?\s+(?:[a-z0-9-]+\s+){0,4}(?:performance\s+bottlenecks?|production\s+(?:issues?|services?)|application\s+(?:issues?|modules?)|regression\s+bugs?|bugs?|issues?|latency|memory\s+leaks?|defects?|reliability|existing\s+(?:systems?|codebases?|services?))\b/i,
+    resumeRegex: /\b(?:debugged|troubleshot|resolved|fixed|eliminated|optimized|reduced|profiled|maintained|refactored|patched)\s+(?:[a-z0-9+.#-]+\s+){0,5}(?:bottlenecks?|race\s+conditions?|deadlocks?|latency|response\s+time|load\s+time|defects?|bugs?|regression\s+bugs?|issues?|memory\s+leaks?|queries|services?|codebases?|endpoints?)\b/i,
   },
   {
     key: "data_analysis",
@@ -578,6 +584,7 @@ const parseExperienceExpectation = (jdText, requiredAndGeneralLines) => {
 const parseQualificationExpectations = (clauses) => {
   let requiredDegreeLevel = null; // "phd" | "master" | "bachelor" | "associate_diploma"
   let targetFields = [];
+  let allowsRelatedFields = false;
   let allowsEquivalentExperience = false;
   let equivalentExperienceYears = null;
   let requiresCompletedGraduation = false;
@@ -593,7 +600,7 @@ const parseQualificationExpectations = (clauses) => {
 
     // Degree requirements
     const hasDegreeMention =
-      /\b(?:phd|doctorate|master(?:'s)?|m\.?tech|m\.?s\.?|mba|bachelor(?:'s)?|b\.?tech|b\.?e\.?|b\.?sc|bca|associate\s+degree|diploma|university\s+degree)\b/i.test(
+      /\b(?:phd|doctorate|master(?:'s)?|m\.?tech|m\.?s\.?|mba|bachelor(?:'s)?|b\.?tech|b\.?e\.?|b\.?sc|bca|b\.?\s?a\.?|associate\s+degree|diploma|university\s+degree)\b/i.test(
         text
       );
 
@@ -604,7 +611,7 @@ const parseQualificationExpectations = (clauses) => {
         degreeRawText = text;
         if (/\b(?:phd|doctorate)\b/i.test(text)) requiredDegreeLevel = "phd";
         else if (/\b(?:master(?:'s)?|m\.?tech|m\.?s\.?|mba)\b/i.test(text)) requiredDegreeLevel = "master";
-        else if (/\b(?:bachelor(?:'s)?|b\.?tech|b\.?e\.?|b\.?sc|bca|undergraduate|college\s+degree|university\s+degree)\b/i.test(text)) {
+        else if (/\b(?:bachelor(?:'s)?|b\.?tech|b\.?e\.?|b\.?sc|bca|b\.?\s?a\.?|undergraduate|college\s+degree|university\s+degree)\b/i.test(text)) {
           requiredDegreeLevel = "bachelor";
         } else {
           requiredDegreeLevel = "associate_diploma";
@@ -620,16 +627,34 @@ const parseQualificationExpectations = (clauses) => {
           requiresCompletedGraduation = true;
         }
 
+        if (
+          /\b(?:or\s+(?:a\s+)?related(?:\s+(?:technical|engineering|scientific|quantitative|computing))?\s+(?:field|discipline|major|degree|branch)|related(?:\s+(?:technical|engineering|scientific|quantitative|computing))?\s+(?:field|discipline|major|degree|branch)|similar\s+(?:technical\s+)?field|equivalent\s+technical\s+degree)\b/i.test(
+            text
+          )
+        ) {
+          allowsRelatedFields = true;
+        }
+
+        const textWithoutCompoundEng = text.replace(
+          /\b(?:computer\s+science\s+(?:&|and)\s+engineering|software\s+engineering|information\s+science\s+(?:&|and)\s+engineering)\b/gi,
+          " "
+        );
         const fieldPatterns = [
-          { field: "computer_science", regex: /\b(?:computer\s+science|cs\b|cse\b|software\s+engineering|computing)\b/i },
+          { field: "computer_science", regex: /\b(?:computer\s+science|cs\b|cse\b|software\s+engineering|computing|computational\s+science)\b/i },
           { field: "information_technology", regex: /\b(?:information\s+technology|it\b|information\s+systems)\b/i },
           { field: "data_science", regex: /\b(?:data\s+science|artificial\s+intelligence|machine\s+learning|statistics)\b/i },
-          { field: "engineering_stem", regex: /\b(?:engineering|mathematics|stem|related\s+(?:technical\s+)?field)\b/i },
+          { field: "electrical_electronics", regex: /\b(?:electrical(?:\s+engineering)?|electronics(?:\s+and\s+communication)?|ece\b|eee\b)\b/i },
         ];
         for (const fp of fieldPatterns) {
           if (fp.regex.test(text) && !targetFields.includes(fp.field)) {
             targetFields.push(fp.field);
           }
+        }
+        if (
+          /\b(?:engineering|mathematics|math|quantitative|stem)\b/i.test(textWithoutCompoundEng) &&
+          !targetFields.includes("engineering_stem")
+        ) {
+          targetFields.push("engineering_stem");
         }
       }
     }
@@ -663,6 +688,7 @@ const parseQualificationExpectations = (clauses) => {
       ? {
           level: requiredDegreeLevel,
           targetFields,
+          allowsRelatedFields,
           allowsEquivalentExperience,
           equivalentExperienceYears,
           requiresCompletedGraduation,

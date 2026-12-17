@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import api from "../services/api";
+import { buildApplicationPayload } from "../lib/applicationPayload";
 
 const statuses = [
   "All",
@@ -106,7 +107,8 @@ function Applications() {
     setSubmitting(true);
 
     try {
-      const response = await api.post("/api/applications", formData);
+      const payload = buildApplicationPayload(formData, { mode: "create" });
+      const response = await api.post("/api/applications", payload);
 
       setApplications((prev) => [response.data.application, ...prev]);
 
@@ -164,9 +166,12 @@ function Applications() {
     e.preventDefault();
 
     try {
+      const payload = buildApplicationPayload(editingApplication, {
+        mode: "update",
+      });
       const response = await api.put(
         `/api/applications/${editingApplication._id}`,
-        editingApplication
+        payload
       );
 
       setApplications((prev) =>

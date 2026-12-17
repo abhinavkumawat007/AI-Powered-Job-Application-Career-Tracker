@@ -35,8 +35,14 @@ const CAREER_STAGE_LABELS = {
 
 function ResumeAnalyzer() {
   const navigate = useNavigate();
-  const { activeResumeFile, selectResumeFile, lastAnalysis, setLastAnalysis } =
-    useResumeSession();
+  const {
+    activeResumeFile,
+    selectResumeFile,
+    lastAnalysis,
+    setLastAnalysis,
+    getSessionEpoch,
+    registerAbortCallback,
+  } = useResumeSession();
 
   const [file, setFile] = useState(activeResumeFile);
   const [analyzing, setAnalyzing] = useState(false);
@@ -62,6 +68,15 @@ function ResumeAnalyzer() {
   const improveRequestIdRef = useRef(0);
 
   useEffect(() => {
+    return registerAbortCallback(() => {
+      analyzeRequestIdRef.current += 1;
+      improveRequestIdRef.current += 1;
+      abortRef.current?.abort();
+      improveAbortRef.current?.abort();
+    });
+  }, [registerAbortCallback]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
       improveAbortRef.current?.abort();
@@ -81,7 +96,7 @@ function ResumeAnalyzer() {
     setLoadingFeedback(false);
   };
 
-  const fetchAiFeedback = async (detData, requestId, signal) => {
+  const fetchAiFeedback = async (detData, requestId, signal, startedEpoch = getSessionEpoch()) => {
     if (!detData?.resumeContext) return;
 
     setLoadingFeedback(true);
@@ -99,7 +114,12 @@ function ResumeAnalyzer() {
         { signal }
       );
 
-      if (requestId !== analyzeRequestIdRef.current) return;
+      if (
+        requestId !== analyzeRequestIdRef.current ||
+        startedEpoch !== getSessionEpoch()
+      ) {
+        return;
+      }
 
       const rawFb = feedbackResponse.data?.feedback;
       if (!rawFb || typeof rawFb !== "object") {
@@ -149,6 +169,9 @@ function ResumeAnalyzer() {
     }
 
     const requestId = ++analyzeRequestIdRef.current;
+    const startedEpoch = getSessionEpoch();
+    const startedUser = getStoredUser() || {};
+    const startedUserId = startedUser.id || startedUser._id || null;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -169,12 +192,23 @@ function ResumeAnalyzer() {
         { signal: controller.signal }
       );
 
-      if (requestId !== analyzeRequestIdRef.current) return;
+      if (
+        requestId !== analyzeRequestIdRef.current ||
+        startedEpoch !== getSessionEpoch()
+      ) {
+        return;
+      }
 
       const result = response.data?.analysis;
       const normalizedDet = normalizeResumeAnalysisResponse(result);
       if (!normalizedDet) {
         throw new Error("Invalid analysis response from server.");
+      }
+
+      const currentUser = getStoredUser() || {};
+      const currentUserId = currentUser.id || currentUser._id || null;
+      if (String(currentUserId || "") !== String(startedUserId || "")) {
+        return;
       }
 
       setDeterministicData(normalizedDet);
@@ -183,11 +217,10 @@ function ResumeAnalyzer() {
         feedback: null,
       });
 
-      const storedUser = getStoredUser() || {};
-      saveVersionedAssessmentSummary(storedUser.id, normalizedDet);
+      saveVersionedAssessmentSummary(currentUserId, normalizedDet);
 
       setAnalyzing(false);
-      await fetchAiFeedback(normalizedDet, requestId, controller.signal);
+      await fetchAiFeedback(normalizedDet, requestId, controller.signal, startedEpoch);
     } catch (err) {
       if (
         err?.name === "CanceledError" ||
@@ -237,6 +270,7 @@ function ResumeAnalyzer() {
     }
 
     const requestId = ++improveRequestIdRef.current;
+    const startedEpoch = getSessionEpoch();
     improveAbortRef.current?.abort();
     const controller = new AbortController();
     improveAbortRef.current = controller;
@@ -259,7 +293,12 @@ function ResumeAnalyzer() {
         { signal: controller.signal }
       );
 
-      if (requestId !== improveRequestIdRef.current) return;
+      if (
+        requestId !== improveRequestIdRef.current ||
+        startedEpoch !== getSessionEpoch()
+      ) {
+        return;
+      }
 
       const rawResult = response.data?.result;
       if (!rawResult || typeof rawResult !== "object") {

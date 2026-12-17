@@ -1,5 +1,8 @@
 const FLOAT_EPSILON = 1e-6;
 
+const isStrictFiniteNumber = (value) =>
+  typeof value === "number" && Number.isFinite(value);
+
 const roundTwo = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
 const roundPrecision = (value, decimals = 2) => {
@@ -12,9 +15,31 @@ const clampScore = (value) => Math.min(100, Math.max(0, value));
 const SCORE_RANGE_DISCLOSURE =
   "Beta internal heuristic range showing the minimum confirmed score (if unverified checks score 0) to maximum possible score (if unverified checks pass fully). Not a statistical confidence interval, hiring probability, or commercial ATS score.";
 
+const buildInvalidTransparencyResult = (
+  reason = "Invalid or missing non-numeric scoring totals (expected finite numbers satisfying 0 <= E <= A <= W)."
+) => ({
+  invariantValid: false,
+  invariantError: reason,
+  score: null,
+  scoreRange: null,
+  assessmentStatus: "insufficient_evidence",
+  assessmentCoverage: 0,
+  rawCoverage: 0,
+  isBetaHeuristic: true,
+  heuristicDisclosure: SCORE_RANGE_DISCLOSURE,
+  totals: {
+    confirmedEarnedPoints: null,
+    rawEarnedPoints: null,
+    applicableWeight: null,
+    assessableWeight: null,
+    unverifiedWeight: null,
+  },
+});
+
 /**
  * Computes transparent score ranges and invariant-checked totals across
- * deterministic engines without silently masking arithmetic defects.
+ * deterministic engines without silently masking arithmetic defects or
+ * coercing null/non-numeric values into zero.
  */
 const computeScoreTransparency = ({
   earnedPoints,
@@ -23,16 +48,22 @@ const computeScoreTransparency = ({
   gatePassed = true,
   unavailableStatus = "insufficient_evidence",
   minCoverageThreshold = 75,
-}) => {
-  const E = Number(earnedPoints);
-  const A = Number(assessableWeight);
-  const W = Number(applicableWeight);
+} = {}) => {
+  if (
+    !isStrictFiniteNumber(earnedPoints) ||
+    !isStrictFiniteNumber(assessableWeight) ||
+    !isStrictFiniteNumber(applicableWeight) ||
+    !isStrictFiniteNumber(minCoverageThreshold)
+  ) {
+    return buildInvalidTransparencyResult();
+  }
 
-  // Reject non-finite values or broken invariants (0 <= E <= A <= W) cleanly
+  const E = earnedPoints;
+  const A = assessableWeight;
+  const W = applicableWeight;
+
+  // Reject broken invariants (0 <= E <= A <= W) cleanly with tiny IEEE-754 noise tolerance
   const isValidInvariant =
-    Number.isFinite(E) &&
-    Number.isFinite(A) &&
-    Number.isFinite(W) &&
     E >= -FLOAT_EPSILON &&
     A >= -FLOAT_EPSILON &&
     W >= -FLOAT_EPSILON &&
@@ -40,24 +71,9 @@ const computeScoreTransparency = ({
     A <= W + FLOAT_EPSILON;
 
   if (!isValidInvariant) {
-    return {
-      invariantValid: false,
-      invariantError: "Invalid or inconsistent scoring totals (violates 0 <= E <= A <= W).",
-      score: null,
-      scoreRange: null,
-      assessmentStatus: "insufficient_evidence",
-      assessmentCoverage: 0,
-      rawCoverage: 0,
-      isBetaHeuristic: true,
-      heuristicDisclosure: SCORE_RANGE_DISCLOSURE,
-      totals: {
-        confirmedEarnedPoints: null,
-        rawEarnedPoints: null,
-        applicableWeight: null,
-        assessableWeight: null,
-        unverifiedWeight: null,
-      },
-    };
+    return buildInvalidTransparencyResult(
+      "Invalid or inconsistent scoring totals (violates 0 <= E <= A <= W)."
+    );
   }
 
   // Clamp tiny IEEE-754 drift within FLOAT_EPSILON only
@@ -171,6 +187,7 @@ const computeScoreTransparency = ({
 module.exports = {
   FLOAT_EPSILON,
   SCORE_RANGE_DISCLOSURE,
+  isStrictFiniteNumber,
   computeScoreTransparency,
   roundTwo,
 };

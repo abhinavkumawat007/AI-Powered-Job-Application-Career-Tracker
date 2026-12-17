@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X, BriefcaseBusiness } from "lucide-react";
 import api from "../../services/api";
+import { buildApplicationPayload } from "../../lib/applicationPayload";
 
 function ApplicationModal({ onClose, onApplicationAdded }) {
   const [formData, setFormData] = useState({
@@ -40,7 +41,8 @@ function ApplicationModal({ onClose, onApplicationAdded }) {
 
     try {
       setLoading(true);
-      const response = await api.post("/api/applications", formData);
+      const payload = buildApplicationPayload(formData, { mode: "create" });
+      const response = await api.post("/api/applications", payload);
       onApplicationAdded(response.data.application);
       onClose();
     } catch (err) {

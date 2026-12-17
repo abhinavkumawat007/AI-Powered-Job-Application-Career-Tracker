@@ -11,6 +11,7 @@ const { parseResumeSections } = require("./sectionParserService");
 const { extractContactSignals } = require("./contactExtractorService");
 const { evaluateDateSignals } = require("./dateRecognitionService");
 const { assessReadingOrderAndLayout } = require("./layoutAssessmentService");
+const { assessStructuredFieldAssociation } = require("./fieldAssociationService");
 const { computeScoreTransparency } = require("../../utils/scoreTransparencyUtils");
 
 const roundTwo = (num) => Math.round(num * 100) / 100;
@@ -85,7 +86,17 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     );
   }
 
-  // 1b. ext_meaningful_text (7)
+  // 1b. ext_meaningful_text (7) — Document-level meaningful text & page completeness
+  // (removes arbitrary <40-word page penalty; handles short valid pages, blank pages, and mixed text+scanned pages)
+  const pageTypes = Array.isArray(extraction?.pageTypes) ? extraction.pageTypes : [];
+  const blankPagesCount = pageTypes.filter((p) => p.contentType === "blank").length;
+  const nonTextContentPages = pageTypes.filter(
+    (p) => p.contentType === "image_only" || p.contentType === "vector_outlined" || p.contentType === "unknown"
+  );
+  const textContentPages = pageTypes.filter(
+    (p) => p.contentType === "text" || p.contentType === "short_text"
+  );
+
   if (!isReadable) {
     checks.push(
       createCheck({
@@ -101,26 +112,51 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     );
   } else if (hasMeaningfulText) {
     const wordCount = text.split(/\s+/).filter(Boolean).length;
-    const isVerySparse = wordCount < 40;
-    checks.push(
-      createCheck({
-        id: "ext_meaningful_text",
-        category: CATEGORY_META.TEXT_EXTRACTION.id,
-        maxWeight: CRITERIA_WEIGHTS.ext_meaningful_text,
-        earnedPoints: isVerySparse
-          ? CRITERIA_WEIGHTS.ext_meaningful_text * 0.6
-          : CRITERIA_WEIGHTS.ext_meaningful_text,
-        status: isVerySparse ? STATUS.PARTIALLY_PASSED : STATUS.PASSED,
-        evidence: `Extracted ${wordCount} words across ${extraction.totalPages || 1} page(s).`,
-        explanation: isVerySparse
-          ? "Text was extracted, though extracted word volume is unusually sparse."
-          : "Meaningful selectable text was extracted cleanly without OCR.",
-        recommendation: isVerySparse
-          ? "Verify that major resume sections are stored as selectable text rather than embedded images."
-          : null,
-      })
-    );
+    if (blankPagesCount > 0) {
+      informationalWarnings.push(
+        `Detected ${blankPagesCount} intentionally blank page(s); only non-blank content pages are evaluated for selectable text.`
+      );
+    }
+
+    if (nonTextContentPages.length > 0 && pageTypes.length > 1) {
+      const nonBlankTotal = Math.max(1, textContentPages.length + nonTextContentPages.length);
+      const textRatio = textContentPages.length / nonBlankTotal;
+      const earned = Math.min(5.5, Math.max(1.5, roundTwo(CRITERIA_WEIGHTS.ext_meaningful_text * textRatio)));
+      checks.push(
+        createCheck({
+          id: "ext_meaningful_text",
+          category: CATEGORY_META.TEXT_EXTRACTION.id,
+          maxWeight: CRITERIA_WEIGHTS.ext_meaningful_text,
+          earnedPoints: earned,
+          status: STATUS.PARTIALLY_PASSED,
+          evidence: `Mixed content PDF: ${textContentPages.length}/${nonBlankTotal} non-blank page(s) have selectable text (${wordCount} words), while ${nonTextContentPages.length} page(s) contain image-only/vector-outlined content.`,
+          explanation:
+            "Part of the document contains selectable text, while one or more pages lack selectable characters (OCR is not used).",
+          recommendation:
+            "Ensure all content pages are exported as selectable text rather than embedded scans or outlined graphics.",
+        })
+      );
+    } else {
+      checks.push(
+        createCheck({
+          id: "ext_meaningful_text",
+          category: CATEGORY_META.TEXT_EXTRACTION.id,
+          maxWeight: CRITERIA_WEIGHTS.ext_meaningful_text,
+          earnedPoints: CRITERIA_WEIGHTS.ext_meaningful_text,
+          status: STATUS.PASSED,
+          evidence: `Extracted ${wordCount} words across ${extraction.totalPages || 1} page(s).`,
+          explanation: "Meaningful selectable text was extracted cleanly without OCR.",
+          recommendation: null,
+        })
+      );
+    }
   } else {
+    const failEvidence =
+      extraction?.status === "image_only"
+        ? `${extraction.totalPages || 1} page(s) contain image objects with no selectable text.`
+        : extraction?.status === "vector_outlined"
+        ? `${extraction.totalPages || 1} page(s) contain vector paths with no selectable text.`
+        : "No meaningful selectable text extracted (blank or empty document).";
     checks.push(
       createCheck({
         id: "ext_meaningful_text",
@@ -128,14 +164,11 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
         maxWeight: CRITERIA_WEIGHTS.ext_meaningful_text,
         earnedPoints: 0,
         status: STATUS.FAILED,
-        evidence:
-          extraction?.status === "image_only"
-            ? `${extraction.totalPages || 1} page(s) yielded no selectable text.`
-            : "No meaningful text extracted.",
+        evidence: failEvidence,
         explanation:
-          "No selectable text could be extracted (likely an image-only or scanned PDF; OCR is not supported).",
+          "No selectable text could be extracted (image-only, vector-outlined, or empty PDF; OCR is not supported).",
         recommendation:
-          "Re-export your resume as a text-selectable PDF from your word processor instead of a scanned image.",
+          "Re-export your resume as a text-selectable PDF from your word processor instead of a scanned image or outlined paths.",
       })
     );
   }
@@ -146,6 +179,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
   let contactSignals = null;
   let dateSignals = null;
   let layoutSignals = null;
+  let fieldAssociation = null;
 
   if (!criticalExtractionPassed) {
     const skipReason = isReadable
@@ -230,15 +264,20 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
       );
     }
 
-    // 1d. ext_word_continuity (5)
-    // Detect kerning-split words like "S o f t w a r e" or "J a v a"
+    // Precompute sectionParse & coordinate-aware layout signals once for word continuity, headings & geometry checks
+    sectionParse = parseResumeSections(text);
+    layoutSignals = assessReadingOrderAndLayout({ extraction, sectionParse });
+
+    // 1d. ext_word_continuity (5) — Combine text fragmented runs and coordinate micro-tracking fragmentation
     const fragmentedSequences =
       text.match(/(?:^|\s)(?:[A-Za-z]\s){3,}[A-Za-z](?=\s|$)/g) || [];
+    const coordFragLines = Number(layoutSignals.coordinateFragmentedLineCount || 0);
+    const totalFragCount = Math.max(fragmentedSequences.length, coordFragLines);
     const tokens = text.split(/\s+/).filter(Boolean);
     const singleLetterTokens = tokens.filter((t) => /^[A-Za-z]$/.test(t));
     const singleLetterRatio = singleLetterTokens.length / Math.max(tokens.length, 1);
 
-    if (fragmentedSequences.length === 0 && singleLetterRatio < 0.08) {
+    if (totalFragCount === 0 && singleLetterRatio < 0.08) {
       checks.push(
         createCheck({
           id: "ext_word_continuity",
@@ -250,7 +289,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           explanation: "No letter-by-letter word fragmentation was observed.",
         })
       );
-    } else if (fragmentedSequences.length <= 2 && singleLetterRatio < 0.18) {
+    } else if (totalFragCount <= 2 && singleLetterRatio < 0.18) {
       checks.push(
         createCheck({
           id: "ext_word_continuity",
@@ -258,7 +297,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.ext_word_continuity,
           earnedPoints: CRITERIA_WEIGHTS.ext_word_continuity * 0.5,
           status: STATUS.PARTIALLY_PASSED,
-          evidence: `${fragmentedSequences.length} fragmented character sequence(s) detected.`,
+          evidence: `${totalFragCount} fragmented character sequence(s) detected.`,
           explanation:
             "Some spaced-out character runs were detected, which can impair keyword matching.",
           recommendation:
@@ -273,7 +312,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.ext_word_continuity,
           earnedPoints: 0,
           status: STATUS.FAILED,
-          evidence: `${fragmentedSequences.length} fragmented word sequences (${Math.round(singleLetterRatio * 100)}% single-letter tokens).`,
+          evidence: `${totalFragCount} fragmented word sequences (${Math.round(singleLetterRatio * 100)}% single-letter tokens).`,
           explanation:
             "Severe word fragmentation detected due to PDF glyph spacing or custom rendering.",
           recommendation:
@@ -285,7 +324,6 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     // =======================================================================
     // 2. SECTION HEADING RECOGNITION (20 pts)
     // =======================================================================
-    sectionParse = parseResumeSections(text);
     const SUPPLEMENTAL_OPTIONAL_SECTIONS = new Set([
       "languages",
       "volunteer",
@@ -296,6 +334,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
       (s) => !SUPPLEMENTAL_OPTIONAL_SECTIONS.has(s)
     );
     const recognizedCount = coreRecognizedSections.length;
+    const totalRecognizedCount = sectionParse.foundSections.length;
     const unrecognizedCount = sectionParse.unrecognizedHeadings.length;
 
     // 2a. sec_core_headings (12) — Evaluate recognizable headings rather than fixed count,
@@ -308,7 +347,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.sec_core_headings,
           earnedPoints: CRITERIA_WEIGHTS.sec_core_headings,
           status: STATUS.PASSED,
-          evidence: `Recognized ${recognizedCount} standard section heading(s): ${sectionParse.foundSections.join(", ")}.`,
+          evidence: `Recognized ${totalRecognizedCount} standard section heading(s): ${sectionParse.foundSections.join(", ")}.`,
           explanation:
             "Present resume sections use standard ATS-recognizable headings (missing optional sections are not penalized).",
         })
@@ -326,7 +365,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.sec_core_headings,
           earnedPoints: earned,
           status: STATUS.PARTIALLY_PASSED,
-          evidence: `Recognized ${recognizedCount} heading(s) (${sectionParse.foundSections.join(", ")}); ${unrecognizedCount} nonstandard heading candidate(s) (${sectionParse.unrecognizedHeadings.slice(0, 3).join(", ")}).`,
+          evidence: `Recognized ${totalRecognizedCount} heading(s) (${sectionParse.foundSections.join(", ")}); ${unrecognizedCount} nonstandard heading candidate(s) (${sectionParse.unrecognizedHeadings.slice(0, 3).join(", ")}).`,
           explanation:
             "Most sections were recognized, though one or more nonstandard headings may not map cleanly in ATS parsers.",
           recommendation:
@@ -433,17 +472,15 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     // =======================================================================
     // 3. READING ORDER AND LAYOUT (20 pts)
     // =======================================================================
-    layoutSignals = assessReadingOrderAndLayout({ extraction, sectionParse });
-
-    // 3a. lay_column_interleaving (7) — Only deduct when extraction disruption is observed
+    // 3a. lay_column_interleaving (7) — Only deduct when concrete extraction disruption is observed
     if (!layoutSignals.hasDisruptedColumns) {
       const riskNote = layoutSignals.hasColumnSignals
-        ? `Potential multi-column/table signals observed (${layoutSignals.tablesDetectedCount} table(s), ${layoutSignals.tabLineCount} tab-separated line(s)), but reading order extracted cleanly.`
+        ? `Multi-column/table signals observed (${layoutSignals.tablesDetectedCount} table(s), ${layoutSignals.tabLineCount} tab line(s), multiCol=${Boolean(layoutSignals.coordinateReadingOrder?.hasMultiColumnGeometry)}), with coherent reading order.`
         : "Single-stream extraction without multi-column interleaving.";
 
       if (layoutSignals.hasColumnSignals) {
         informationalWarnings.push(
-          "Table or tab-separated layout detected; text extracted cleanly here, though simpler single-column formatting lowers parser variance across ATS vendors."
+          "Multi-column or table layout detected; text extracted cleanly here, though simpler single-column formatting lowers parser variance across ATS vendors."
         );
       }
 
@@ -494,7 +531,7 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
       );
     }
 
-    // 3b. lay_extraction_sequence (5) — Does NOT require contact info to be first
+    // 3b. lay_extraction_sequence (5) — Coherent line & page flow (blank pages & running headers ignored)
     if (
       layoutSignals.emptyMiddlePages === 0 &&
       layoutSignals.totalLines >= 5 &&
@@ -509,10 +546,10 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           status: STATUS.PASSED,
           evidence: `${layoutSignals.totalLines} coherent lines extracted across ${extraction.totalPages || 1} page(s).`,
           explanation:
-            "Extracted text preserves coherent line-by-line flow without page-level gaps.",
+            "Extracted text preserves coherent line-by-line flow without unparseable page gaps.",
         })
       );
-    } else if (layoutSignals.emptyMiddlePages === 0 && layoutSignals.totalLines >= 3) {
+    } else if (layoutSignals.emptyMiddlePages <= 1 && layoutSignals.totalLines >= 3) {
       checks.push(
         createCheck({
           id: "lay_extraction_sequence",
@@ -520,11 +557,11 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.lay_extraction_sequence,
           earnedPoints: CRITERIA_WEIGHTS.lay_extraction_sequence * 0.5,
           status: STATUS.PARTIALLY_PASSED,
-          evidence: `${layoutSignals.totalLines} lines (${Math.round(layoutSignals.shortFragmentRatio * 100)}% ultra-short lines).`,
+          evidence: `${layoutSignals.totalLines} lines (${Math.round(layoutSignals.shortFragmentRatio * 100)}% ultra-short lines; ${layoutSignals.emptyMiddlePages} unextractable non-blank page(s)).`,
           explanation:
-            "Line extraction sequence shows minor vertical fragmentation.",
+            "Line extraction sequence shows minor fragmentation or mixed non-text pages.",
           recommendation:
-            "Ensure paragraphs and bullet points flow cleanly without narrow text boxes.",
+            "Ensure paragraphs and bullet points flow cleanly across text-based pages.",
         })
       );
     } else {
@@ -535,41 +572,134 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.lay_extraction_sequence,
           earnedPoints: 0,
           status: STATUS.FAILED,
-          evidence: `Empty pages: ${layoutSignals.emptyMiddlePages}; total lines: ${layoutSignals.totalLines}.`,
+          evidence: `Unextractable non-blank pages: ${layoutSignals.emptyMiddlePages}; total lines: ${layoutSignals.totalLines}.`,
           explanation:
             "Page or line extraction sequence appears disrupted or overly fragmented.",
           recommendation:
-            "Remove blank spacer pages and nested text boxes before exporting to PDF.",
+            "Remove blank spacer frames, nested text boxes, or image-only pages before exporting to PDF.",
         })
       );
     }
 
-    // 3c & 3d: Explicitly Unverified parser coordinate checks (0 credit, excluded from assessable weight)
-    checks.push(
-      createCheck({
-        id: "lay_overlapping_text",
-        category: CATEGORY_META.READING_ORDER_LAYOUT.id,
-        maxWeight: CRITERIA_WEIGHTS.lay_overlapping_text,
-        earnedPoints: 0,
-        status: STATUS.UNVERIFIED,
-        evidence: "Parser (pdf-parse v2.4.5) does not expose per-glyph bounding boxes.",
-        explanation:
-          "Visual text overlap cannot be verified without PDF coordinate geometry.",
-      })
-    );
+    // 3c. lay_overlapping_text (4) — Coordinate-backed sweep-line collision detection (Unverified if geometry incomplete)
+    const overlap = layoutSignals.overlapAssessment;
+    if (!overlap || overlap.status === "unverified") {
+      checks.push(
+        createCheck({
+          id: "lay_overlapping_text",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_overlapping_text,
+          earnedPoints: 0,
+          status: STATUS.UNVERIFIED,
+          evidence: overlap?.reason || "Parser coordinate geometry unavailable for text overlap verification.",
+          explanation:
+            "Overlap detection requires complete PDF page item coordinates and upright horizontal transforms.",
+        })
+      );
+    } else if (overlap.status === "passed") {
+      checks.push(
+        createCheck({
+          id: "lay_overlapping_text",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_overlapping_text,
+          earnedPoints: CRITERIA_WEIGHTS.lay_overlapping_text,
+          status: STATUS.PASSED,
+          evidence: `Checked ${overlap.totalItemsChecked} text item(s) across ${extraction.geometry.scannedPagesCount}/${extraction.geometry.totalPages} page(s); 0 colliding non-superscript box pairs found.`,
+          explanation:
+            "Bounded bounding-box sweep found no overlapping readable text layers (kerning, superscripts, and faux-bold overlays exempted).",
+        })
+      );
+    } else if (overlap.status === "partial") {
+      checks.push(
+        createCheck({
+          id: "lay_overlapping_text",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_overlapping_text,
+          earnedPoints: CRITERIA_WEIGHTS.lay_overlapping_text * 0.5,
+          status: STATUS.PARTIALLY_PASSED,
+          evidence: `Detected ${overlap.collisionPairsCount} colliding text-box pair(s) (${Math.round(overlap.collisionRatio * 1000) / 10}% of ${overlap.totalItemsChecked} items).`,
+          explanation:
+            "One or two overlapping text boxes were detected, which may cause ATS parsers to merge or misorder tokens.",
+          recommendation:
+            "Inspect overlapping frames or stacked labels in your PDF editor so text runs occupy distinct regions.",
+        })
+      );
+    } else {
+      checks.push(
+        createCheck({
+          id: "lay_overlapping_text",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_overlapping_text,
+          earnedPoints: 0,
+          status: STATUS.FAILED,
+          evidence: `Detected ${overlap.collisionPairsCount} colliding text-box pair(s) (${Math.round(overlap.collisionRatio * 1000) / 10}% of ${overlap.totalItemsChecked} items).`,
+          explanation:
+            "Significant overlapping text boxes detected across PDF content streams.",
+          recommendation:
+            "Remove overlapping text frames or hidden text layers before exporting your resume PDF.",
+        })
+      );
+    }
 
-    checks.push(
-      createCheck({
-        id: "lay_visual_alignment",
-        category: CATEGORY_META.READING_ORDER_LAYOUT.id,
-        maxWeight: CRITERIA_WEIGHTS.lay_visual_alignment,
-        earnedPoints: 0,
-        status: STATUS.UNVERIFIED,
-        evidence: "Parser (pdf-parse v2.4.5) does not expose font sizes, margins, or (x, y) coordinates.",
-        explanation:
-          "Visual margins, font consistency, and exact coordinate alignment cannot be verified.",
-      })
-    );
+    // 3d. lay_visual_alignment (4) — Text Positioning & Boundary Integrity (zero penalty for fonts/margins/columns)
+    const pos = layoutSignals.positioningAssessment;
+    if (!pos || pos.status === "unverified") {
+      checks.push(
+        createCheck({
+          id: "lay_visual_alignment",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_visual_alignment,
+          earnedPoints: 0,
+          status: STATUS.UNVERIFIED,
+          evidence: pos?.reason || "Parser coordinate geometry unavailable for text positioning verification.",
+          explanation:
+            "Text Positioning and Boundary Integrity requires complete PDF page geometry and upright horizontal transforms.",
+        })
+      );
+    } else if (pos.status === "passed") {
+      checks.push(
+        createCheck({
+          id: "lay_visual_alignment",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_visual_alignment,
+          earnedPoints: CRITERIA_WEIGHTS.lay_visual_alignment,
+          status: STATUS.PASSED,
+          evidence: `Verified ${pos.totalItemsChecked} positioned text item(s) across ${extraction.geometry.scannedPagesCount}/${extraction.geometry.totalPages} page(s); 0 out-of-page boundary overflows or ordering inversions.`,
+          explanation:
+            "All extracted text boxes lie cleanly within page bounds with coherent ordering (unequal margins, indentation, font changes, and clean columns are not penalized).",
+        })
+      );
+    } else if (pos.status === "partial") {
+      checks.push(
+        createCheck({
+          id: "lay_visual_alignment",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_visual_alignment,
+          earnedPoints: CRITERIA_WEIGHTS.lay_visual_alignment * 0.5,
+          status: STATUS.PARTIALLY_PASSED,
+          evidence: `${pos.outOfBoundsCount} boundary-overflow risk item(s) and ${pos.nonColumnYInversions} single-column vertical inversion(s) detected.`,
+          explanation:
+            "Minor positioning anomalies or text boxes extending past page boundaries were detected.",
+          recommendation:
+            "Verify page margins so no text boxes extend beyond the printable page edges.",
+        })
+      );
+    } else {
+      checks.push(
+        createCheck({
+          id: "lay_visual_alignment",
+          category: CATEGORY_META.READING_ORDER_LAYOUT.id,
+          maxWeight: CRITERIA_WEIGHTS.lay_visual_alignment,
+          earnedPoints: 0,
+          status: STATUS.FAILED,
+          evidence: `${pos.outOfBoundsCount} boundary-overflow risk item(s) (${Math.round(pos.outOfBoundsRatio * 1000) / 10}%) and ${pos.nonColumnYInversions} vertical ordering inversion(s).`,
+          explanation:
+            "Multiple text boxes extend outside page bounds or exhibit scrambled vertical stream ordering.",
+          recommendation:
+            "Refit content cleanly within standard page boundaries in a linear document flow.",
+        })
+      );
+    }
 
     // =======================================================================
     // 4. CONTACT INFORMATION EXTRACTION (15 pts)
@@ -774,8 +904,21 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
       );
     }
 
-    // 5b. dt_field_association (4)
-    if (dateSignals.presentDatedSections.length === 0) {
+    // 5b. dt_field_association (4) — Coordinate & entry-boundary date/field association
+    fieldAssociation = assessStructuredFieldAssociation({
+      coordinateLines: layoutSignals?.coordinateLines,
+      sectionParse,
+      dateSignals,
+      now,
+    });
+    const effectiveDatedSections = fieldAssociation.presentDatedSections.length > 0
+      ? fieldAssociation.presentDatedSections
+      : dateSignals.presentDatedSections;
+    const effectiveSectionsWithDates = fieldAssociation.presentDatedSections.length > 0
+      ? fieldAssociation.sectionsWithDatesCount
+      : dateSignals.sectionsWithDatesCount;
+
+    if (effectiveDatedSections.length === 0) {
       checks.push(
         createCheck({
           id: "dt_field_association",
@@ -802,7 +945,8 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
         })
       );
     } else if (
-      dateSignals.sectionsWithDatesCount === dateSignals.presentDatedSections.length
+      effectiveSectionsWithDates === effectiveDatedSections.length &&
+      fieldAssociation.crossEntryAmbiguities === 0
     ) {
       checks.push(
         createCheck({
@@ -811,15 +955,15 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.dt_field_association,
           earnedPoints: CRITERIA_WEIGHTS.dt_field_association,
           status: STATUS.PASSED,
-          evidence: `Dates associated with ${dateSignals.sectionsWithDatesCount}/${dateSignals.presentDatedSections.length} present dated section(s).`,
+          evidence: `Dates associated with ${effectiveSectionsWithDates}/${effectiveDatedSections.length} present dated section(s) (${fieldAssociation.entriesWithDates}/${fieldAssociation.totalEntriesEvaluated} entries${fieldAssociation.rightAlignedDateEntries > 0 ? `, ${fieldAssociation.rightAlignedDateEntries} right-aligned` : ""}).`,
           explanation:
-            "Parsed dates align cleanly with their respective resume sections.",
+            "Parsed dates align cleanly within their respective section and entry boundaries.",
         })
       );
-    } else if (dateSignals.sectionsWithDatesCount > 0) {
-      const ratio =
-        dateSignals.sectionsWithDatesCount /
-        dateSignals.presentDatedSections.length;
+    } else if (effectiveSectionsWithDates > 0) {
+      const baseRatio = effectiveSectionsWithDates / effectiveDatedSections.length;
+      const ambiguityPenalty = fieldAssociation.crossEntryAmbiguities > 0 ? 0.25 : 0;
+      const ratio = Math.max(0.25, baseRatio - ambiguityPenalty);
       checks.push(
         createCheck({
           id: "dt_field_association",
@@ -827,11 +971,11 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
           maxWeight: CRITERIA_WEIGHTS.dt_field_association,
           earnedPoints: CRITERIA_WEIGHTS.dt_field_association * ratio,
           status: STATUS.PARTIALLY_PASSED,
-          evidence: `Dates found in ${dateSignals.sectionsWithDatesCount}/${dateSignals.presentDatedSections.length} present dated section(s).`,
+          evidence: `Dates paired in ${effectiveSectionsWithDates}/${effectiveDatedSections.length} present dated section(s) (${fieldAssociation.crossEntryAmbiguities} multi-date entry ambiguity warning(s)).`,
           explanation:
-            "Some dated sections contain parseable dates while others omit them.",
+            "Some dated sections contain parseable dates while others omit them or show cross-entry boundary ambiguity.",
           recommendation:
-            "Add consistent dates to all Education, Experience, and Certification entries.",
+            "Align dates clearly on each Education, Experience, and Certification entry.",
         })
       );
     } else {
@@ -861,25 +1005,25 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     info.IsAcroFormPresent || info.IsXFAPresent
   );
 
-  // 6a. fs_metadata_permissions (4)
+  // 6a. fs_metadata_permissions (4) — Avoid duplicate FAILED on unreadable non-password containers
   if (!isReadable) {
+    const isPasswordLocked = extraction?.status === "password_protected";
     checks.push(
       createCheck({
         id: "fs_metadata_permissions",
         category: CATEGORY_META.FILE_STRUCTURE.id,
         maxWeight: CRITERIA_WEIGHTS.fs_metadata_permissions,
         earnedPoints: 0,
-        status: STATUS.FAILED,
-        evidence:
-          extraction?.status === "password_protected"
-            ? "PDF requires a password to decrypt."
-            : "PDF metadata unavailable due to parse failure.",
-        explanation:
-          extraction?.status === "password_protected"
-            ? "Password-protected PDFs cannot be parsed by automated ATS systems."
-            : "File metadata could not be read.",
-        recommendation:
-          "Remove password protection and save as an unlocked standard PDF.",
+        status: isPasswordLocked ? STATUS.FAILED : STATUS.UNVERIFIED,
+        evidence: isPasswordLocked
+          ? "PDF requires a password to decrypt."
+          : "Skipped because PDF container could not be opened to inspect metadata or permissions.",
+        explanation: isPasswordLocked
+          ? "Password-protected PDFs restrict decryption permissions and cannot be parsed automatically."
+          : "Metadata and document permissions could not be evaluated due to upstream container parse failure.",
+        recommendation: isPasswordLocked
+          ? "Remove password protection and save as an unlocked standard PDF."
+          : null,
       })
     );
   } else {
@@ -963,11 +1107,15 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     );
   }
 
-  // 6c. fs_page_processing (3) — Page-level processing without penalizing >3 pages or nonstandard dimensions
+  // 6c. fs_page_processing (3) — Keep file processing success strictly separate from text availability
   const totalPages = Number(extraction?.totalPages || 0);
-  const extractedPagesCount = Array.isArray(extraction?.pages)
-    ? extraction.pages.length
-    : 0;
+  const pageTypesAll = Array.isArray(extraction?.pageTypes) ? extraction.pageTypes : [];
+  const extractedPagesCount =
+    pageTypesAll.length > 0
+      ? pageTypesAll.filter((p) => p.processedCleanly !== false).length
+      : Array.isArray(extraction?.pages)
+      ? extraction.pages.length
+      : 0;
   const pageInfos = Array.isArray(extraction?.pageInfos)
     ? extraction.pageInfos
     : [];
@@ -990,7 +1138,20 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     }
   }
 
-  if (!isReadable || totalPages === 0) {
+  if (!isReadable) {
+    checks.push(
+      createCheck({
+        id: "fs_page_processing",
+        category: CATEGORY_META.FILE_STRUCTURE.id,
+        maxWeight: CRITERIA_WEIGHTS.fs_page_processing,
+        earnedPoints: 0,
+        status: STATUS.UNVERIFIED,
+        evidence: "Skipped because PDF container could not be opened to inspect pages.",
+        explanation:
+          "Page-level structure processing cannot be inspected when the container fails to open.",
+      })
+    );
+  } else if (totalPages === 0 || extractedPagesCount === 0) {
     checks.push(
       createCheck({
         id: "fs_page_processing",
@@ -1038,6 +1199,17 @@ const evaluateATSCompatibility = (extraction, { now = new Date() } = {}) => {
     extraction,
     informationalWarnings,
     linkSummary: contactSignals?.structuredFacts || null,
+    fieldAssociationSummary: fieldAssociation
+      ? {
+          usedCoordinates: fieldAssociation.usedCoordinates,
+          totalEntriesEvaluated: fieldAssociation.totalEntriesEvaluated,
+          entriesWithDates: fieldAssociation.entriesWithDates,
+          rightAlignedDateEntries: fieldAssociation.rightAlignedDateEntries,
+          multilineEntries: fieldAssociation.multilineEntries,
+          expectedGraduationEntries: fieldAssociation.expectedGraduationEntries,
+          absentOptionalSections: fieldAssociation.absentOptionalSections,
+        }
+      : null,
   });
 };
 
@@ -1047,6 +1219,7 @@ const aggregateCompatibilityChecks = ({
   extraction = {},
   informationalWarnings = [],
   linkSummary = null,
+  fieldAssociationSummary = null,
   minCoverageThreshold = MIN_ASSESSMENT_COVERAGE,
 }) => {
   const breakdown = {};
@@ -1105,7 +1278,8 @@ const aggregateCompatibilityChecks = ({
     extraction?.status === "password_protected" ||
     extraction?.status === "corrupted" ||
     extraction?.status === "empty" ||
-    extraction?.status === "image_only"
+    extraction?.status === "image_only" ||
+    extraction?.status === "vector_outlined"
       ? "unreadable"
       : "insufficient_evidence";
 
@@ -1168,6 +1342,18 @@ const aggregateCompatibilityChecks = ({
     informationalWarnings: [...new Set(informationalWarnings)],
     recommendations,
     linkSummary,
+    fieldAssociationSummary,
+    geometrySummary: extraction?.geometry
+      ? {
+          available: Boolean(extraction.geometry.available),
+          coverage: roundTwo((extraction.geometry.coverage || 0) * 100),
+          scannedPagesCount: extraction.geometry.scannedPagesCount || 0,
+          totalPages: extraction.geometry.totalPages || 0,
+          scanLimit: extraction.geometry.scanLimit || 10,
+          exceededScanLimit: Boolean(extraction.geometry.exceededScanLimit),
+          extractionMs: extraction.geometry.extractionMs || 0,
+        }
+      : null,
   };
 };
 

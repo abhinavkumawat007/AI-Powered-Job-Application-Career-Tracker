@@ -1,4 +1,4 @@
-const ENGINE_VERSION = "job-match-v1.3.0";
+const ENGINE_VERSION = "job-match-v1.4.0";
 const MIN_MATCH_COVERAGE = 75; // Unrounded percentage; internal engineering safeguard
 
 const REQ_STATUS = {

@@ -12,6 +12,7 @@ const {
 const {
   classifyCanonicalSkillEvidence,
   classifyClauseLevel,
+  splitSkillClauses,
 } = require("../resumeQuality/skillEvidenceAssessment");
 const {
   stripBulletPrefix,
@@ -220,11 +221,20 @@ const evaluateSingleSkillItem = (item, evidenceMap, cleanedParsedResume, priorit
       const line = stripBulletPrefix(rawLine).trim();
       if (!line || !containsSkill(line, term)) continue;
       const isTagLine = isTechStackLine(line, { entryTitle });
-      const customLevel = classifyClauseLevel(line, {
-        isTagLine,
-        isSubstantiveEntry: entrySubstantive,
-      });
-      if (customLevel === "unrelated_only") continue;
+      const clauses = isTagLine ? [line] : splitSkillClauses(line);
+      let bestLevel = "unrelated_only";
+      for (const clause of clauses) {
+        if (!containsSkill(clause, term)) continue;
+        const clauseLevel = classifyClauseLevel(clause, {
+          isTagLine,
+          isSubstantiveEntry: entrySubstantive,
+        });
+        if (clauseLevel !== "unrelated_only") {
+          bestLevel = clauseLevel;
+          break;
+        }
+      }
+      if (bestLevel === "unrelated_only") continue;
       const tierMap = {
         detailed_implementation: { tier: "detailed_implementation", ratio: EVIDENCE_WEIGHTS.PRACTICAL },
         clear_contribution: { tier: "clear_contribution", ratio: EVIDENCE_WEIGHTS.CLEAR_CONTRIBUTION },
@@ -232,7 +242,7 @@ const evaluateSingleSkillItem = (item, evidenceMap, cleanedParsedResume, priorit
         mention_only: { tier: "weak_contextual", ratio: EVIDENCE_WEIGHTS.WEAK_CONTEXT },
         unrelated_only: { tier: "unrelated_prose", ratio: EVIDENCE_WEIGHTS.UNRELATED_MENTION },
       };
-      const resolved = tierMap[customLevel] || tierMap.mention_only;
+      const resolved = tierMap[bestLevel] || tierMap.mention_only;
       return {
         skill: term,
         key: item.key,
@@ -261,6 +271,70 @@ const evaluateSingleSkillItem = (item, evidenceMap, cleanedParsedResume, priorit
     evidenceTier: "missing",
     scoreRatio: EVIDENCE_WEIGHTS.MISSING,
     snippet: "Not found in resume evidence",
+  };
+};
+
+/**
+ * Computes additive group-level presence vs weighted evidence summary across
+ * ALL, ANY_OF, and MIN_COUNT requirement groups so partially satisfied groups
+ * (e.g. MIN_COUNT=2 with only 1 satisfied) are never counted as fully satisfied.
+ */
+const buildRequiredSkillsSummary = (requirementEvaluations = [], weightedScorePercent = null) => {
+  const totalRequiredGroups = requirementEvaluations.length;
+  let groupsWithDetectedEvidence = 0;
+  let fullySatisfiedGroups = 0;
+  let partiallySatisfiedGroups = 0;
+  let practicalEvidenceGroups = 0;
+  let declarationOnlyGroups = 0;
+  let missingGroups = 0;
+  let unverifiedGroups = 0;
+
+  for (const req of requirementEvaluations) {
+    if (req.status === REQ_STATUS.UNVERIFIED) {
+      unverifiedGroups += 1;
+      continue;
+    }
+
+    const items = Array.isArray(req.items) ? req.items : [];
+    const effectiveMin =
+      req.operator === "ALL" ? Math.max(1, items.length) : Math.max(1, req.minRequired || 1);
+    const topItems = [...items]
+      .sort((a, b) => (b.scoreRatio || 0) - (a.scoreRatio || 0))
+      .slice(0, effectiveMin);
+
+    const anyDetected = topItems.some((i) => (i.scoreRatio || 0) > 0);
+    const allMet = topItems.length >= effectiveMin && topItems.every((i) => (i.scoreRatio || 0) >= 0.84);
+    const hasPractical = topItems.some((i) => (i.scoreRatio || 0) >= 0.7);
+
+    if (!anyDetected) {
+      missingGroups += 1;
+      continue;
+    }
+
+    groupsWithDetectedEvidence += 1;
+    if (allMet) {
+      fullySatisfiedGroups += 1;
+    } else {
+      partiallySatisfiedGroups += 1;
+    }
+
+    if (hasPractical) {
+      practicalEvidenceGroups += 1;
+    } else {
+      declarationOnlyGroups += 1;
+    }
+  }
+
+  return {
+    totalRequiredGroups,
+    groupsWithDetectedEvidence,
+    fullySatisfiedGroups,
+    partiallySatisfiedGroups,
+    practicalEvidenceGroups,
+    declarationOnlyGroups,
+    missingGroups,
+    unverifiedGroups,
+    weightedScorePercent,
   };
 };
 
@@ -299,6 +373,7 @@ const matchSkillCategory = ({
       declaredOnlySkills: [],
       missingSkills: [],
       requirementEvaluations: [],
+      summary: priority === "required" ? buildRequiredSkillsSummary([], null) : null,
     };
   }
 
@@ -412,6 +487,11 @@ const matchSkillCategory = ({
       ? Math.round((assessableWeight / applicableWeight) * 10000) / 100
       : null;
 
+  const summary =
+    priority === "required"
+      ? buildRequiredSkillsSummary(requirementEvaluations, normalizedScore)
+      : null;
+
   return {
     criterion: {
       id: priority === "required" ? "req_technical_skills" : "pref_skills_alignment",
@@ -437,6 +517,7 @@ const matchSkillCategory = ({
     declaredOnlySkills: [...new Set(declaredOnlySkills)],
     missingSkills: [...new Set(missingSkills)],
     requirementEvaluations,
+    summary,
   };
 };
 
@@ -477,4 +558,5 @@ const matchTechnicalSkills = (parsedResume, parsedJd) => {
 module.exports = {
   matchTechnicalSkills,
   sanitizeResumeTextForProficiency,
+  buildRequiredSkillsSummary,
 };

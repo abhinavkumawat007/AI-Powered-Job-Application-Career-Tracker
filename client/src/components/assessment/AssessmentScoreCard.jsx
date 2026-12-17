@@ -51,15 +51,18 @@ function AssessmentScoreCard({
   const showRange = Boolean(hasRangeObj && !scoreRange.isExact);
   const showUnrangedAssessedOnly = Boolean(hasNumericScore && !hasRangeObj);
 
-  const rawEarned = totals?.confirmedEarnedPoints ?? totals?.rawEarnedPoints ?? 0;
-  const assessable = totals?.assessableWeight ?? totals?.assessableApplicableWeight ?? 0;
-  const applicable = totals?.applicableWeight ?? totals?.totalApplicableWeight ?? 0;
+  const rawEarned = totals?.confirmedEarnedPoints ?? totals?.rawEarnedPoints ?? null;
+  const assessable = totals?.assessableWeight ?? totals?.assessableApplicableWeight ?? null;
+  const applicable = totals?.applicableWeight ?? totals?.totalApplicableWeight ?? null;
   const unverifiedWeight =
-    totals?.unverifiedWeight ?? Math.max(0, Math.round((applicable - assessable) * 100) / 100);
+    totals?.unverifiedWeight ??
+    (typeof applicable === "number" && typeof assessable === "number"
+      ? Math.max(0, Math.round((applicable - assessable) * 100) / 100)
+      : null);
   const normalizedUnverified = Array.isArray(unverifiedItems)
     ? unverifiedItems.map(formatUnverifiedEntry).filter(Boolean)
     : [];
-  const hasUnverifiedChecks = unverifiedWeight > 0 || normalizedUnverified.length > 0;
+  const hasUnverifiedChecks = (unverifiedWeight || 0) > 0 || normalizedUnverified.length > 0;
 
   return (
     <section className="flex min-w-0 flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
@@ -240,7 +243,10 @@ function AssessmentScoreCard({
                 Assessment Coverage
               </span>
               <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
-                {rawCoverage ?? assessmentCoverage}% ({assessable}/{applicable} pts)
+                {rawCoverage ?? assessmentCoverage}%
+                {typeof assessable === "number" && typeof applicable === "number"
+                  ? ` (${assessable}/${applicable} pts)`
+                  : ""}
               </span>
             </div>
 

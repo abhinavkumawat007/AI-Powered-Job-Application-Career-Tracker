@@ -1,4 +1,4 @@
-const ENGINE_VERSION = "resume-quality-v1.3.0";
+const ENGINE_VERSION = "resume-quality-v1.4.0";
 const MIN_QUALITY_COVERAGE = 75; // Unrounded percentage; internal engineering safeguard
 
 const STATUS = {

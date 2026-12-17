@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight, LogOut, Sparkles, X } from "lucide-react";
 import { NAV_GROUPS, isNavItemActive } from "../../routes/navigation";
 import { clearAuthStorage } from "../../services/api";
+import { useResumeSession } from "../../context/ResumeContext";
 
 function Sidebar({
   collapsed,
@@ -12,6 +13,7 @@ function Sidebar({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { clearResumeFile } = useResumeSession();
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -27,7 +29,8 @@ function Sidebar({
   }, [mobileOpen, onCloseMobile]);
 
   const handleLogout = () => {
-    clearAuthStorage();
+    clearResumeFile();
+    clearAuthStorage("logout");
     onCloseMobile();
     navigate("/login");
   };

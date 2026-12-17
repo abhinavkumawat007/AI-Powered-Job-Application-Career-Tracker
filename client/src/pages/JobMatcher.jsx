@@ -56,7 +56,12 @@ function extractBasicJobDetails(jdText) {
 }
 
 function JobMatcher() {
-  const { activeResumeFile, selectResumeFile } = useResumeSession();
+  const {
+    activeResumeFile,
+    selectResumeFile,
+    getSessionEpoch,
+    registerAbortCallback,
+  } = useResumeSession();
 
   const [file, setFile] = useState(activeResumeFile);
   const [jobDescription, setJobDescription] = useState("");
@@ -71,6 +76,13 @@ function JobMatcher() {
 
   const abortRef = useRef(null);
   const matchRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    return registerAbortCallback(() => {
+      matchRequestIdRef.current += 1;
+      abortRef.current?.abort();
+    });
+  }, [registerAbortCallback]);
 
   useEffect(() => {
     return () => {
@@ -92,7 +104,13 @@ function JobMatcher() {
     setLoadingFeedback(false);
   };
 
-  const fetchAiFeedback = async (detData, jdText, requestId, signal) => {
+  const fetchAiFeedback = async (
+    detData,
+    jdText,
+    requestId,
+    signal,
+    startedEpoch = getSessionEpoch()
+  ) => {
     if (!detData?.resumeContext) return;
 
     setLoadingFeedback(true);
@@ -133,7 +151,12 @@ function JobMatcher() {
         { signal }
       );
 
-      if (requestId !== matchRequestIdRef.current) return;
+      if (
+        requestId !== matchRequestIdRef.current ||
+        startedEpoch !== getSessionEpoch()
+      ) {
+        return;
+      }
 
       const rawFb = response.data?.feedback;
       if (!rawFb || typeof rawFb !== "object") {
@@ -180,6 +203,7 @@ function JobMatcher() {
     }
 
     const requestId = ++matchRequestIdRef.current;
+    const startedEpoch = getSessionEpoch();
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -202,7 +226,12 @@ function JobMatcher() {
         { signal: controller.signal }
       );
 
-      if (requestId !== matchRequestIdRef.current) return;
+      if (
+        requestId !== matchRequestIdRef.current ||
+        startedEpoch !== getSessionEpoch()
+      ) {
+        return;
+      }
 
       const raw = response.data?.result;
       const normalized = normalizeJobMatchResponse(raw);
@@ -217,7 +246,8 @@ function JobMatcher() {
         normalized,
         jobDescription,
         requestId,
-        controller.signal
+        controller.signal,
+        startedEpoch
       );
     } catch (err) {
       if (
@@ -260,6 +290,7 @@ function JobMatcher() {
   };
 
   const assessment = deterministicMatch?.jobMatchAssessment;
+  const reqSummary = assessment?.requiredSkillsSummary;
   const requiredReqs = (assessment?.requirementEvidence || []).filter(
     (r) => r.priority !== "preferred" && r.status !== "Unverified"
   );
@@ -536,9 +567,29 @@ function JobMatcher() {
 
                   {requiredReqs.length > 0 && (
                     <div className="mt-5 space-y-3">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Required Technical Skill Groups ({requiredReqs.length})
-                      </h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          Required Technical Skill Groups ({requiredReqs.length})
+                        </h3>
+                        {reqSummary && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+                              Presence: {reqSummary.groupsWithDetectedEvidence}/{reqSummary.totalRequiredGroups}
+                            </span>
+                            <span className="rounded-full border border-emerald-500/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-[var(--success)]">
+                              {reqSummary.practicalEvidenceGroups} Practical
+                            </span>
+                            <span className="rounded-full border border-blue-500/30 bg-[var(--info-soft)] px-2.5 py-0.5 text-[var(--info)]">
+                              {reqSummary.declarationOnlyGroups} Declared-only
+                            </span>
+                            {reqSummary.weightedScorePercent !== null && (
+                              <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 font-medium text-[var(--text-primary)]">
+                                Weighted Evidence: {reqSummary.weightedScorePercent}%
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                       <div className="grid items-start gap-3 lg:grid-cols-2">
                         {requiredReqs.map((req) => (
                           <RequirementGroupCard key={req.id} requirement={req} />

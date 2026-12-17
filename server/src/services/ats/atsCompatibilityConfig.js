@@ -4,7 +4,7 @@
  * qualifications or content quality.
  */
 
-const ENGINE_VERSION = "ats-compatibility-v1.3.0";
+const ENGINE_VERSION = "ats-compatibility-v1.4.1";
 
 /**
  * Internal engineering coverage threshold (75%).
@@ -13,6 +13,7 @@ const ENGINE_VERSION = "ats-compatibility-v1.3.0";
  * rubric weight could be reliably evaluated.
  */
 const MIN_ASSESSMENT_COVERAGE = 75;
+const MAX_LAYOUT_SCAN_PAGES = 10;
 
 const STATUS = Object.freeze({
   PASSED: "Passed",
@@ -69,8 +70,8 @@ const CRITERIA_WEIGHTS = Object.freeze({
   // Reading Order and Layout (20)
   lay_column_interleaving: 7,
   lay_extraction_sequence: 5,
-  lay_overlapping_text: 4, // Unverified with pdf-parse (no glyph bounding boxes)
-  lay_visual_alignment: 4, // Unverified with pdf-parse (no font/margin coordinates)
+  lay_overlapping_text: 4, // Assessed when complete PDF geometry is available; else Unverified
+  lay_visual_alignment: 4, // "Text Positioning & Boundary Integrity"; assessed via PDF geometry; else Unverified
 
   // Contact Information Extraction (15)
   cnt_email: 7,
@@ -96,6 +97,7 @@ const COVERAGE_NOTE =
 module.exports = {
   ENGINE_VERSION,
   MIN_ASSESSMENT_COVERAGE,
+  MAX_LAYOUT_SCAN_PAGES,
   STATUS,
   CATEGORY_META,
   CRITERIA_WEIGHTS,

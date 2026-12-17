@@ -311,3 +311,79 @@
 - Frontend tests: `6/6` passing; ESLint + Vite production build clean.
 - Live HTTP checks (`PORT=5001` + MongoDB + Groq): passed with synthetic annotated PDF and temporary test user cleanup.
 - Next Milestone: **Phase 1.2.8B — Advanced PDF Parsing and Parse Readiness Assessment**.
+
+
+---
+
+## Phase 1.2.8B Handover Summary — Advanced PDF Parsing and Parse Readiness (`ats-compatibility-v1.4.0`)
+
+### Implemented Changes
+- **Unified Single-Parse Geometry & Operator Extraction (`server/src/services/ats/pdfExtractionService.js`)**: Reuses the existing `PDFParse` instance (`await parser.load()`) with zero new npm dependencies to collect page-level operator classification (`image_only`, `vector_outlined`, `blank`, `short_text`, `text`, `unknown`) and viewport-transformed (`viewport.transform * item.transform`) text coordinates, ascent/descent, and page rotation in request-scoped memory (destroyed in `finally`), bounded at `MAX_LAYOUT_SCAN_PAGES = 10`, `MAX_TEXT_ITEMS_PER_PAGE = 6000`, and `MAX_TOTAL_TEXT_ITEMS = 30000`.
+- **Coordinate Layout & Boundary Analysis (`server/src/services/ats/layoutAssessmentService.js`)**: Implements superscript/subscript-aware line grouping, running header/footer flagging, coordinate-based kerning word-split detection, stream-adjacency column/table reading-order analysis (distinguishing clean 2-column, full-width headings, and row-major tables from interleaved columns/headings), bounded sweep-line overlap analysis (`80,000` comparisons cap), and conservative `Text Positioning & Boundary Integrity` (`lay_visual_alignment`). Returns `Unverified` on partial scans (`>10` pages), complex skew/unrotated matrices, or item-limit exceeded documents without awarding automatic points.
+- **Coordinate-Backed Structured Field Association (`server/src/services/ats/fieldAssociationService.js`)**: Segments sections cleanly into entries and associates right-aligned dates, adjacent-line dates, multiline degree/project headers, expected graduation markers, and cross-entry date ambiguity warnings without modifying upstream resume text used by Resume Quality or Job Match.
+- **ATS Engine & Client Label Updates (`atsCompatibilityConfig.js`, `atsCompatibilityEngine.js`, `client/src/lib/assessmentAdapters.js`)**: Bumped engine version to `ats-compatibility-v1.4.0`, removed `<40` words per-page arbitrary penalty on short legitimate pages, separated `fs_page_processing` from text availability, fixed `sec_core_headings` recognized count, and updated `CRITERION_LABELS.lay_visual_alignment` to `"Text Positioning & Boundary Integrity"`.
+
+### Created & Modified Files
+- Created: `server/src/services/ats/fieldAssociationService.js`, `server/tests/phase1_2_8b_pdf_layout.test.js`.
+- Modified: `server/src/services/ats/atsCompatibilityConfig.js`, `server/src/services/ats/pdfExtractionService.js`, `server/src/services/ats/layoutAssessmentService.js`, `server/src/services/ats/atsCompatibilityEngine.js`, `server/tests/phase1_2_4_ats_compatibility.test.js`, `client/src/lib/assessmentAdapters.js`, `SCORING_REPORT.md`, `PROJECT_STATUS.md`, `PROJECT_CONTEXT.md`, `docs/HANDOVER.md`.
+
+### Verification Status & Timings
+- Backend tests: **89/89 passing** (`cd server && npm test`).
+- Frontend tests, lint & build: **6/6** adapter tests passing, ESLint clean (`0` errors), Vite production build passing (`250ms`).
+- Observed real PDF benchmark (`private/Abhinav_Kumawat_Resume_Links.pdf`, 1 page, 64 text items): `extractWallMs=48ms` (`pdfTextMs=32`, `pdfInfoMs=5`, `geometryExtractMs=2`, `tableCheckMs=8`), `evalMs=11ms`, Parse Readiness = **`100` (exact)**, coverage **`100%`**.
+- Observed synthetic timings: `1p` (`extractWallMs=26ms`, `evalMs=6ms`, score `100` exact / `100%` coverage), `4p` (`extractWallMs=4ms`, `evalMs=1ms`, score `100` exact / `100%` coverage), `11p` (`extractWallMs=3ms`, `evalMs=0ms`, scoreRange `91–100` / `92%` coverage due to `10`-page scan cap).
+- Next Milestone: **Phase 1.2.8C — Focused Correctness, Security and Calibration** (`BUG-35`..`BUG-39` and file/readability overlap calibration).
+
+
+---
+
+## Phase 1.2.8C Handover Summary — Focused Correctness, Security & Calibration (`v1.4.x`)
+
+### Implemented Bug Fixes & Calibrations
+- **BUG-37 (`applicationController.js`, `client/src/lib/applicationPayload.js`, `Applications.jsx`, `ApplicationModal.jsx`, `SaveApplicationModal.jsx`)**: Strict schema-aligned field allowlist (`company`, `role`, `jobUrl`, `location`, `salary`, `status`, `appliedDate`, `interviewDate`, `deadline`, `notes`, `source`), recursive `$`/`.` operator rejection, protected key (`_id`, `user`, `owner`, `userId`, `createdAt`, `updatedAt`, `__v`) blocking, strict 24-hex ObjectId checks (`400`), calendar-overflow date rejection, explicit `{ $set }` + `runValidators`, ownership checks (`404` on cross-user), and shared client payload sanitization.
+- **BUG-36 (`corsConfig.js`, `app.js`, `server.js`)**: Strict `CORS_ALLOWED_ORIGINS` allowlist validating pure `http://`/`https://` origins (rejecting `*`, credentials, paths, query strings, fragments, and trailing slashes without silent normalization), preserving narrow dev defaults (`localhost` / `127.0.0.1` ports `5173`/`5174`), custom header `x-timezone` preflight support, and fail-closed production handling. Example: `CORS_ALLOWED_ORIGINS=https://app.example.com,https://staging.example.com`.
+- **BUG-38 (`scoreTransparencyUtils.js`, `assessmentAdapters.js`, `AssessmentScoreCard.jsx`)**: Enforced `typeof === "number" && Number.isFinite` validation rejecting `null`, `undefined`, `NaN`, `±Infinity`, booleans, arrays, objects, and non-numeric strings before arithmetic while retaining valid `0`, `FLOAT_EPSILON = 1e-6`, outward rounding, and `75%` unrounded coverage safeguards.
+- **BUG-35 (`qualificationMatcher.js`, `eligibilityAssessment.js`, `jobRequirementParser.js`)**: Per-entry independent degree evaluation (`parseCandidateEducation`), explicit mandatory discipline mismatch detection (`BA in History` vs `Computer Science` -> `Does not meet`), non-CS mechanical/engineering separation, non-assumed related-field equivalence unless JD states `"or related field"`, missing-discipline `Insufficient evidence`, and preferred degree isolation.
+- **BUG-39 (`skillEvidenceAssessment.js`, `technicalSkillMatcher.js`, `resumeQualityConfig.js`)**: Safe sentence/clause splitting preserving `.js` skill tokens, versions, decimals, and `e.g.`/`vs.`; zero `mention_only`/alignment credit for unlinked keyword dumps while keeping substantive `Tech stack:` (`0.7x`) and detailed sentence depth intact. Keyword-soup stress score reduced from `39` (`11/20` practical skills) to `32` (`5/20`).
+- **Parse Readiness Calibration (`atsCompatibilityConfig.js` `v1.4.1`, `atsCompatibilityEngine.js`)**: Marks `fs_metadata_permissions` and `fs_page_processing` `Unverified` on unreadable non-password containers (avoiding triple `FAILED` with `ext_pdf_readable`), retaining `FAILED` on password-locked metadata errors and `0`-page containers. Clean 1-page workspace PDF retains `100` exact (`100%` coverage).
+- **Job Match Calibration (`jobMatchConfig.js` `v1.4.0`, `jobRequirementParser.js`, `technicalSkillMatcher.js`, `jobMatchEngine.js`, `JobMatcher.jsx`)**: Added conservative verb-object responsibility coverage (full-stack, auth/RBAC, database operations, bug-fixing/maintenance) while preserving strict automated-test rules, plus additive `requiredSkillsSummary` (`totalRequiredGroups`, `groupsWithDetectedEvidence`, `fullySatisfiedGroups`, `partiallySatisfiedGroups`, `practicalEvidenceGroups`, `declarationOnlyGroups`, `missingGroups`, `unverifiedGroups`, `weightedScorePercent`).
+
+### Created & Modified Files
+- Created: `server/src/config/corsConfig.js`, `server/src/app.js`, `server/tests/phase1_2_8c_security_calibration.test.js`, `client/src/lib/applicationPayload.js`.
+- Modified: `server/src/server.js`, `server/src/controllers/applicationController.js`, `server/src/utils/scoreTransparencyUtils.js`, `server/src/services/ats/atsCompatibilityConfig.js`, `server/src/services/ats/atsCompatibilityEngine.js`, `server/src/services/resumeQuality/resumeQualityConfig.js`, `server/src/services/resumeQuality/skillEvidenceAssessment.js`, `server/src/services/jobMatch/jobMatchConfig.js`, `server/src/services/jobMatch/jobRequirementParser.js`, `server/src/services/jobMatch/qualificationMatcher.js`, `server/src/services/jobMatch/eligibilityAssessment.js`, `server/src/services/jobMatch/technicalSkillMatcher.js`, `server/src/services/jobMatch/jobMatchEngine.js`, `client/src/lib/assessmentAdapters.js`, `client/src/components/assessment/AssessmentScoreCard.jsx`, `client/src/pages/Applications.jsx`, `client/src/pages/JobMatcher.jsx`, `client/src/components/dashboard/ApplicationModal.jsx`, `client/src/components/resume/SaveApplicationModal.jsx`, `client/tests/assessmentAdapters.test.mjs`, `SCORING_REPORT.md`, `PROJECT_STATUS.md`, `PROJECT_CONTEXT.md`, `docs/HANDOVER.md`.
+
+### Verification Status & Limitations
+- Automated backend suite: **95/95 passing** (`cd server && npm test`).
+- Automated client suite, lint & build: **8/8 passing**, ESLint clean, Vite production build clean.
+- Live Express + MongoDB + Groq verification passed across CORS preflight (`5174` + `x-timezone`), application CRUD/authz/validation, Resume Analyzer (`ats-compatibility-v1.4.1`, `resume-quality-v1.4.0`), Job Matcher (`job-match-v1.4.0`), and Career Assistant (`x-timezone: Asia/Kolkata`).
+- Browser automation limitation: Headless Chrome DevTools (`DevToolsActivePort`) unavailable on host; interactive UI layout QA remains manual-verification pending in Chrome.
+- Next Milestone: **Phase 1.2.8D — Final Acceptance, Documentation and Git Checkpoint**.
+
+
+---
+
+## Phase 1.2.8D Handover Summary — Final Acceptance, Documentation & Git Checkpoint (`feature/careerai-v2`)
+
+### Implemented Changes & Security Fixes
+- **BUG-40 Cross-User Session Isolation (`client/src/services/api.js`, `ResumeContext.jsx`, `AppLayout.jsx`, `Sidebar.jsx`, `Dashboard.jsx`, `ResumeAnalyzer.jsx`, `JobMatcher.jsx`, `AICareer.jsx`)**:
+  - Added `subscribeAuthSessionChange` notifications across explicit logout, `401` expiration, and direct account switches; `ResumeContext` increments `sessionEpoch` and runs registered `AbortController` cancellations so late async responses from User A never overwrite User B's state or `localStorage`.
+  - Keyed `AppLayout` (`<ErrorBoundary>` + `<Outlet key={sessionEpoch} />`) for clean route resets and namespaced `dismissedCareerNotifications_<userId>`.
+- **BUG-41 Auth Validation & Log Hygiene (`server/src/controllers/authController.js`)**:
+  - Added strict primitive string validation (`400`), email trimming/lowercasing, raw un-trimmed password checks, `6`-char minimum + `72`-byte UTF-8 bcrypt ceiling across both `register` and `changePassword`, unified `401` login response, `409` duplicate check, and sanitized `safeAuthLog` (`error?.name` / `error?.code` only).
+- **Dependency Security Updates (`npm audit fix`, no `--force`)**:
+  - `server`: `17` packages updated (`mongoose 9.10.1 -> 9.13.6`, `mongodb 7.6.0 -> 7.9.1`, `multer 2.4.0 -> 2.5.0`, `body-parser 2.3.0 -> 2.4.0`, `follow-redirects 1.16.0 -> 1.16.3`, `ws 8.22.0 -> 8.23.3`, `qs 6.16.0 -> 6.17.2`, `semver 7.8.5 -> 7.8.6`). Runtime (`--omit=dev`): **0 vulnerabilities**; full dev+runtime audit: **`2 moderate`** dev-only (`minimatch` via `nodemon >=3.1.12`).
+  - `client`: `20` packages changed (`react-router` / `react-router-dom 7.18.4 -> 7.18.8`, `vite 8.3.0 -> 8.4.4`, `cross-spawn 7.0.6 -> 7.1.2`, `zod 4.6.5 -> 4.6.7`, `source-map-js 1.2.1 -> 1.3.0`, `follow-redirects 1.16.0 -> 1.16.3`, `minimatch 10.2.6 -> 11.0.13`, `semver 6.3.1 -> 6.3.2`). Full & runtime audit: **0 vulnerabilities**.
+- **Environment Templates, CI & Documentation**:
+  - Fixed `.gitignore` (`!.env.example` under `.env.*`), added placeholder `server/.env.example` and `client/.env.example`, added `.github/workflows/ci.yml` (`Node 22`, `permissions: { contents: read }`, `timeout-minutes: 10`), and rewrote root `README.md`.
+- **Scoring Freeze**: Preserved `ats-compatibility-v1.4.1`, `resume-quality-v1.4.0`, and `job-match-v1.4.0` weights and logic untouched.
+
+### Created & Modified Files (Phase 1.2.8D)
+- Created: `.github/workflows/ci.yml`, `server/.env.example`, `client/.env.example`, `server/tests/phase1_2_8d_acceptance.test.js`, `client/tests/sessionIsolation.test.mjs`.
+- Modified: `.gitignore`, `README.md`, `PROJECT_STATUS.md`, `PROJECT_CONTEXT.md`, `SCORING_REPORT.md`, `docs/HANDOVER.md`, `server/src/controllers/authController.js`, `server/package-lock.json`, `client/package-lock.json`, `client/src/services/api.js`, `client/src/context/ResumeContext.jsx`, `client/src/layouts/AppLayout.jsx`, `client/src/components/layout/Sidebar.jsx`, `client/src/pages/Dashboard.jsx`, `client/src/pages/ResumeAnalyzer.jsx`, `client/src/pages/JobMatcher.jsx`, `client/src/pages/AICareer.jsx`.
+
+### Verification Status & Next Milestone
+- Automated backend tests (`cd server && npm test`): **97/97 passing** (`0` failed).
+- Automated client suite, lint & build (`cd client && npm test && npm run lint && npm run build`): **9/9 passing**, ESLint clean (`0` errors), Vite `v8.4.4` build passing.
+- Live Express + MongoDB + Groq API acceptance: all checks passed (`/api/health`, `/api/auth/*`, `/api/applications/*`, `/api/resume/analyze` + `/feedback`, `/api/resume-improve/improve`, `/api/job-match/match` + `/feedback`, `/api/ai/career` with `x-timezone: Asia/Kolkata`, corrupt & empty PDF rejection `400`).
+- Isolated headless Chrome CDP UI acceptance: passed (`1440px`, `1024px`, `768px`, `390px`, Register -> Dashboard, theme toggle, Applications modal, Resume Analyzer upload, Job Matcher upload/matching, Logout -> same-tab User B `BUG-40` isolation, `0` console errors / `0` uncaught exceptions).
+- Next Milestone: **Phase 2 — ATS Resume Builder**.
