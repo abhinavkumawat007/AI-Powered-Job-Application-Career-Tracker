@@ -1,7 +1,8 @@
 import { useCallback, useState } from "react";
-import { Outlet } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import Sidebar from "../components/layout/Sidebar";
 import Header from "../components/layout/Header";
+import ErrorBoundary from "../components/ErrorBoundary";
 
 const SIDEBAR_STORAGE_KEY = "careerai-sidebar-collapsed";
 
@@ -14,6 +15,7 @@ function getInitialCollapsed() {
 }
 
 function AppLayout() {
+  const location = useLocation();
   const [collapsed, setCollapsed] = useState(getInitialCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -51,7 +53,9 @@ function AppLayout() {
 
         <main className="min-w-0 flex-1">
           <div className="mx-auto w-full max-w-[1520px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname}>
+              <Outlet />
+            </ErrorBoundary>
           </div>
         </main>
       </div>

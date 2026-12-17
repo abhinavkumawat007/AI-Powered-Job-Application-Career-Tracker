@@ -28,7 +28,7 @@ function ThemeSwitcher({ compact = false }) {
             aria-pressed={active}
             aria-label={`${option.label} theme`}
             title={`${option.label} theme`}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+            className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition sm:px-2.5 ${
               active
                 ? "bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-sm)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"

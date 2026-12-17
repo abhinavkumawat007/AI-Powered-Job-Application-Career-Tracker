@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-function AIInsights({ applications = [], resumeScore = 0 }) {
+function AIInsights({ applications = [], resumeScore = 0, scoreDisplay = null }) {
   const navigate = useNavigate();
 
   const totalApplications = applications.length;
@@ -22,18 +22,34 @@ function AIInsights({ applications = [], resumeScore = 0 }) {
 
   const insights = [];
 
-  if (resumeScore > 0) {
+  if (scoreDisplay?.mode === "v1") {
+    const atsText =
+      scoreDisplay.atsDisplay && scoreDisplay.atsDisplay !== "—"
+        ? `Parse Readiness (Beta): ${scoreDisplay.atsDisplay}${scoreDisplay.atsRange ? "/100" : ""}`
+        : "Parse Readiness (Beta): Unavailable";
+    const qualText =
+      scoreDisplay.qualityDisplay && scoreDisplay.qualityDisplay !== "—"
+        ? `Resume Quality (Beta): ${scoreDisplay.qualityDisplay}${scoreDisplay.qualityRange ? "/100" : ""}`
+        : "Resume Quality (Beta): Unavailable";
     insights.push({
       icon: FileText,
-      title: "Resume analyzed",
-      text: `Your latest ATS resume score is ${resumeScore}/100. Review the Resume Analyzer for improvement suggestions.`,
+      title: "Independent Resume Assessments",
+      text: `${atsText} · ${qualText}. Open Resume Analyzer for full evidence & coverage.${scoreDisplay.hasLegacyUnrangedV1 ? " (*Re-analyze to display score range.)" : ""}`,
+      action: () => navigate("/resume-analyzer"),
+    });
+  } else if (scoreDisplay?.mode === "legacy" || resumeScore > 0) {
+    const legScore = scoreDisplay?.legacyScore ?? resumeScore;
+    insights.push({
+      icon: FileText,
+      title: "Legacy Resume Analysis",
+      text: `Your legacy ATS readiness score is ${legScore}/100. Re-upload in Resume Analyzer for independent Parse Readiness (Beta) and Resume Quality (Beta) ranges.`,
       action: () => navigate("/resume-analyzer"),
     });
   } else {
     insights.push({
       icon: FileText,
       title: "Analyze your resume",
-      text: "Upload your resume to get an ATS score, detected skills, strengths, and improvement suggestions.",
+      text: "Upload your resume to get independent Parse Readiness (Beta) and Resume Quality (Beta) assessments.",
       action: () => navigate("/resume-analyzer"),
     });
   }

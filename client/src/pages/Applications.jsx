@@ -467,19 +467,32 @@ function ApplicationModal({
   error,
   onClose,
 }) {
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="apps-add-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-lg)]"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] sm:max-h-[90dvh]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-6 py-5">
-          <div>
-            <h2 className="font-semibold">Add application</h2>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-5 py-4 sm:px-6 sm:py-5">
+          <div className="min-w-0">
+            <h2 id="apps-add-modal-title" className="truncate font-semibold">
+              Add application
+            </h2>
+            <p className="mt-1 truncate text-xs text-[var(--text-muted)]">
               Save a new opportunity to your tracker.
             </p>
           </div>
@@ -488,132 +501,137 @@ function ApplicationModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5 p-6">
-          {error && (
-            <div className="rounded-xl border border-red-500/20 bg-[var(--error-soft)] px-4 py-3 text-sm text-[var(--error)]">
-              {error}
+        <form
+          onSubmit={handleSubmit}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <div className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
+            {error && (
+              <div className="rounded-xl border border-red-500/20 bg-[var(--error-soft)] px-4 py-3 text-sm text-[var(--error)]">
+                {error}
+              </div>
+            )}
+
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Input
+                label="Company *"
+                name="company"
+                value={formData.company}
+                onChange={handleChange}
+                placeholder="e.g. Google"
+                required
+              />
+
+              <Input
+                label="Job title *"
+                name="role"
+                value={formData.role}
+                onChange={handleChange}
+                placeholder="e.g. Software Engineer"
+                required
+              />
+
+              <Input
+                label="Location"
+                name="location"
+                value={formData.location}
+                onChange={handleChange}
+                placeholder="e.g. Bangalore"
+              />
+
+              <Input
+                label="Salary"
+                name="salary"
+                value={formData.salary}
+                onChange={handleChange}
+                placeholder="e.g. 12-18 LPA"
+              />
+
+              <Input
+                label="Job URL"
+                name="jobUrl"
+                value={formData.jobUrl}
+                onChange={handleChange}
+                placeholder="https://..."
+              />
+
+              <Input
+                label="Source"
+                name="source"
+                value={formData.source}
+                onChange={handleChange}
+                placeholder="LinkedIn, Naukri, Referral..."
+              />
+
+              <div>
+                <label className="mb-2 block text-xs text-[var(--text-secondary)]">
+                  Status
+                </label>
+
+                <select
+                  name="status"
+                  value={formData.status}
+                  onChange={handleChange}
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none"
+                >
+                  {statuses
+                    .filter((status) => status !== "All")
+                    .map((status) => (
+                      <option key={status} value={status}>
+                        {status}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <Input
+                label="Applied date"
+                name="appliedDate"
+                type="date"
+                value={formData.appliedDate}
+                onChange={handleChange}
+              />
+
+              <Input
+                label="Interview date"
+                name="interviewDate"
+                type="datetime-local"
+                value={formData.interviewDate}
+                onChange={handleChange}
+              />
+
+              <Input
+                label="Deadline"
+                name="deadline"
+                type="date"
+                value={formData.deadline}
+                onChange={handleChange}
+              />
             </div>
-          )}
-
-          <div className="grid gap-5 sm:grid-cols-2">
-            <Input
-              label="Company *"
-              name="company"
-              value={formData.company}
-              onChange={handleChange}
-              placeholder="e.g. Google"
-              required
-            />
-
-            <Input
-              label="Job title *"
-              name="role"
-              value={formData.role}
-              onChange={handleChange}
-              placeholder="e.g. Software Engineer"
-              required
-            />
-
-            <Input
-              label="Location"
-              name="location"
-              value={formData.location}
-              onChange={handleChange}
-              placeholder="e.g. Bangalore"
-            />
-
-            <Input
-              label="Salary"
-              name="salary"
-              value={formData.salary}
-              onChange={handleChange}
-              placeholder="e.g. 12-18 LPA"
-            />
-
-            <Input
-              label="Job URL"
-              name="jobUrl"
-              value={formData.jobUrl}
-              onChange={handleChange}
-              placeholder="https://..."
-            />
-
-            <Input
-              label="Source"
-              name="source"
-              value={formData.source}
-              onChange={handleChange}
-              placeholder="LinkedIn, Naukri, Referral..."
-            />
 
             <div>
               <label className="mb-2 block text-xs text-[var(--text-secondary)]">
-                Status
+                Notes
               </label>
 
-              <select
-                name="status"
-                value={formData.status}
+              <textarea
+                name="notes"
+                value={formData.notes}
                 onChange={handleChange}
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none"
-              >
-                {statuses
-                  .filter((status) => status !== "All")
-                  .map((status) => (
-                    <option key={status} value={status}>
-                      {status}
-                    </option>
-                  ))}
-              </select>
+                rows={3}
+                placeholder="Add interview notes, recruiter details, preparation tasks..."
+                className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
+              />
             </div>
-
-            <Input
-              label="Applied date"
-              name="appliedDate"
-              type="date"
-              value={formData.appliedDate}
-              onChange={handleChange}
-            />
-
-            <Input
-              label="Interview date"
-              name="interviewDate"
-              type="datetime-local"
-              value={formData.interviewDate}
-              onChange={handleChange}
-            />
-
-            <Input
-              label="Deadline"
-              name="deadline"
-              type="date"
-              value={formData.deadline}
-              onChange={handleChange}
-            />
           </div>
 
-          <div>
-            <label className="mb-2 block text-xs text-[var(--text-secondary)]">
-              Notes
-            </label>
-
-            <textarea
-              name="notes"
-              value={formData.notes}
-              onChange={handleChange}
-              rows={4}
-              placeholder="Add interview notes, recruiter details, preparation tasks..."
-              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
-            />
-          </div>
-
-          <div className="flex justify-end gap-3 border-t border-[var(--border)] pt-5">
+          <div className="flex shrink-0 flex-wrap justify-end gap-3 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-4 sm:px-6">
             <button
               type="button"
               onClick={onClose}
@@ -652,6 +670,14 @@ function EditApplicationModal({
   onSubmit,
   onClose,
 }) {
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
   const handleChange = (e) => {
     setApplication({
       ...application,
@@ -661,17 +687,22 @@ function EditApplicationModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="apps-edit-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-lg)]"
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] sm:max-h-[90dvh]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-6 py-5">
-          <div>
-            <h2 className="font-semibold">Edit application</h2>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-5 py-4 sm:px-6 sm:py-5">
+          <div className="min-w-0">
+            <h2 id="apps-edit-modal-title" className="truncate font-semibold">
+              Edit application
+            </h2>
+            <p className="mt-1 truncate text-xs text-[var(--text-muted)]">
               Update your application details.
             </p>
           </div>
@@ -680,129 +711,134 @@ function EditApplicationModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-5 p-6">
-          <div className="grid gap-5 sm:grid-cols-2">
-            <Input
-              label="Company *"
-              name="company"
-              value={application.company || ""}
-              onChange={handleChange}
-              required
-            />
+        <form
+          onSubmit={onSubmit}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <div className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Input
+                label="Company *"
+                name="company"
+                value={application.company || ""}
+                onChange={handleChange}
+                required
+              />
 
-            <Input
-              label="Job title *"
-              name="role"
-              value={application.role || ""}
-              onChange={handleChange}
-              required
-            />
+              <Input
+                label="Job title *"
+                name="role"
+                value={application.role || ""}
+                onChange={handleChange}
+                required
+              />
 
-            <Input
-              label="Location"
-              name="location"
-              value={application.location || ""}
-              onChange={handleChange}
-            />
+              <Input
+                label="Location"
+                name="location"
+                value={application.location || ""}
+                onChange={handleChange}
+              />
 
-            <Input
-              label="Salary"
-              name="salary"
-              value={application.salary || ""}
-              onChange={handleChange}
-            />
+              <Input
+                label="Salary"
+                name="salary"
+                value={application.salary || ""}
+                onChange={handleChange}
+              />
 
-            <Input
-              label="Job URL"
-              name="jobUrl"
-              value={application.jobUrl || ""}
-              onChange={handleChange}
-            />
+              <Input
+                label="Job URL"
+                name="jobUrl"
+                value={application.jobUrl || ""}
+                onChange={handleChange}
+              />
 
-            <Input
-              label="Source"
-              name="source"
-              value={application.source || ""}
-              onChange={handleChange}
-            />
+              <Input
+                label="Source"
+                name="source"
+                value={application.source || ""}
+                onChange={handleChange}
+              />
+
+              <div>
+                <label className="mb-2 block text-xs text-[var(--text-secondary)]">
+                  Status
+                </label>
+
+                <select
+                  name="status"
+                  value={application.status || "Applied"}
+                  onChange={handleChange}
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none"
+                >
+                  <option value="Applied">Applied</option>
+                  <option value="Screening">Screening</option>
+                  <option value="Interview">Interview</option>
+                  <option value="Offer">Offer</option>
+                  <option value="Rejected">Rejected</option>
+                  <option value="Withdrawn">Withdrawn</option>
+                </select>
+              </div>
+
+              <Input
+                label="Applied date"
+                name="appliedDate"
+                type="date"
+                value={
+                  application.appliedDate
+                    ? application.appliedDate.slice(0, 10)
+                    : ""
+                }
+                onChange={handleChange}
+              />
+
+              <Input
+                label="Interview date"
+                name="interviewDate"
+                type="datetime-local"
+                value={
+                  application.interviewDate
+                    ? application.interviewDate.slice(0, 16)
+                    : ""
+                }
+                onChange={handleChange}
+              />
+
+              <Input
+                label="Deadline"
+                name="deadline"
+                type="date"
+                value={
+                  application.deadline ? application.deadline.slice(0, 10) : ""
+                }
+                onChange={handleChange}
+              />
+            </div>
 
             <div>
               <label className="mb-2 block text-xs text-[var(--text-secondary)]">
-                Status
+                Notes
               </label>
 
-              <select
-                name="status"
-                value={application.status || "Applied"}
+              <textarea
+                name="notes"
+                value={application.notes || ""}
                 onChange={handleChange}
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none"
-              >
-                <option value="Applied">Applied</option>
-                <option value="Screening">Screening</option>
-                <option value="Interview">Interview</option>
-                <option value="Offer">Offer</option>
-                <option value="Rejected">Rejected</option>
-                <option value="Withdrawn">Withdrawn</option>
-              </select>
+                rows={3}
+                placeholder="Add notes..."
+                className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
+              />
             </div>
-
-            <Input
-              label="Applied date"
-              name="appliedDate"
-              type="date"
-              value={
-                application.appliedDate
-                  ? application.appliedDate.slice(0, 10)
-                  : ""
-              }
-              onChange={handleChange}
-            />
-
-            <Input
-              label="Interview date"
-              name="interviewDate"
-              type="datetime-local"
-              value={
-                application.interviewDate
-                  ? application.interviewDate.slice(0, 16)
-                  : ""
-              }
-              onChange={handleChange}
-            />
-
-            <Input
-              label="Deadline"
-              name="deadline"
-              type="date"
-              value={
-                application.deadline ? application.deadline.slice(0, 10) : ""
-              }
-              onChange={handleChange}
-            />
           </div>
 
-          <div>
-            <label className="mb-2 block text-xs text-[var(--text-secondary)]">
-              Notes
-            </label>
-
-            <textarea
-              name="notes"
-              value={application.notes || ""}
-              onChange={handleChange}
-              rows={4}
-              placeholder="Add notes..."
-              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
-            />
-          </div>
-
-          <div className="flex justify-end gap-3 border-t border-[var(--border)] pt-5">
+          <div className="flex shrink-0 flex-wrap justify-end gap-3 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-4 sm:px-6">
             <button
               type="button"
               onClick={onClose}

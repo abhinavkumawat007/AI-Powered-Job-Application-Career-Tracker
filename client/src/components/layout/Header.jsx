@@ -15,8 +15,8 @@ function Header({ onOpenMobileMenu }) {
   const { sectionTitle, pageTitle } = getRouteMetadata(location.pathname);
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--bg)]/85 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
-      <div className="flex min-w-0 items-center gap-3">
+    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg)]/85 px-3 backdrop-blur-xl sm:gap-4 sm:px-6 lg:px-8">
+      <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -36,7 +36,7 @@ function Header({ onOpenMobileMenu }) {
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         <ThemeSwitcher />
 
         <div className="hidden h-7 w-px bg-[var(--border)] sm:block" />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BriefcaseBusiness,
@@ -8,6 +8,9 @@ import {
   TrendingUp,
 } from "lucide-react";
 import api from "../services/api";
+import { toDisplayText } from "../lib/safeRender";
+import { getBrowserTimezone } from "../lib/assessmentAdapters";
+import SafeMarkdown from "../components/common/SafeMarkdown";
 
 function AICareer() {
   const [applications, setApplications] = useState([]);
@@ -17,10 +20,13 @@ function AICareer() {
   const [messages, setMessages] = useState([]);
   const [aiLoading, setAiLoading] = useState(false);
 
+  const inFlightRef = useRef(false);
+
   const handleAskAI = async () => {
-    if (!question.trim() || aiLoading) return;
+    if (inFlightRef.current || !question.trim() || aiLoading) return;
 
     const currentQuestion = question.trim();
+    inFlightRef.current = true;
 
     const userMessage = {
       role: "user",
@@ -34,26 +40,37 @@ function AICareer() {
     try {
       const response = await api.post("/api/ai/career", {
         question: currentQuestion,
+        timezone: getBrowserTimezone(),
       });
+
+      const answerText = toDisplayText(
+        response.data?.answer,
+        "No response generated."
+      );
 
       const aiMessage = {
         role: "assistant",
-        content: response.data.answer,
+        content: answerText,
+        provider: toDisplayText(response.data?.provider),
       };
 
       setMessages((prev) => [...prev, aiMessage]);
     } catch (error) {
-      console.error("AI request failed:", error);
+      const errMessage =
+        error.response?.data?.message ||
+        "Sorry, I couldn't process your request right now. Please try again.";
 
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          content: "Sorry, I couldn't process your request right now.",
+          isError: true,
+          content: errMessage,
         },
       ]);
     } finally {
       setAiLoading(false);
+      inFlightRef.current = false;
     }
   };
 
@@ -64,7 +81,11 @@ function AICareer() {
       try {
         const response = await api.get("/api/applications");
         if (active) {
-          setApplications(response.data.applications || []);
+          setApplications(
+            Array.isArray(response.data?.applications)
+              ? response.data.applications
+              : []
+          );
         }
       } catch (error) {
         console.error("Failed to fetch applications:", error);
@@ -107,27 +128,27 @@ function AICareer() {
   const mostAppliedRole = getMostAppliedRole(applications);
 
   return (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-8">
       {/* Page Title */}
       <div>
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
             <Sparkles size={19} />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-[var(--text-muted)]">
               Career intelligence
             </p>
-            <h1 className="text-2xl font-semibold tracking-tight">
+            <h1 className="truncate text-2xl font-semibold tracking-tight">
               AI Career Assistant
             </h1>
           </div>
         </div>
 
         <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--text-secondary)]">
-          Understand your job search performance and discover where you can
-          improve.
+          Understand your job search performance and get personalized guidance
+          based on your tracked applications.
         </p>
       </div>
 
@@ -164,9 +185,9 @@ function AICareer() {
 
       {/* Insights */}
       <section className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--shadow-sm)]">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface-subtle)]">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-subtle)]">
               <Target size={17} />
             </div>
 
@@ -189,10 +210,10 @@ function AICareer() {
           </div>
         </div>
 
-        {/* AI Recommendations */}
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--shadow-sm)]">
+        {/* Recommendations */}
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
               <Sparkles size={17} />
             </div>
 
@@ -215,13 +236,15 @@ function AICareer() {
                 className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4"
               >
                 <div className="flex gap-3">
-                  <div className="mt-0.5 text-[var(--text-muted)]">
+                  <div className="mt-0.5 shrink-0 text-[var(--text-muted)]">
                     <ArrowUpRight size={17} />
                   </div>
 
-                  <div>
-                    <p className="text-sm font-medium">{recommendation.title}</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">
+                      {recommendation.title}
+                    </p>
+                    <p className="mt-1 break-words text-xs leading-5 text-[var(--text-secondary)]">
                       {recommendation.text}
                     </p>
                   </div>
@@ -234,20 +257,20 @@ function AICareer() {
 
       {/* AI Career Assistant Chat */}
       <section className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)]">
-        <div className="flex items-center gap-3 border-b border-[var(--border)] px-6 py-5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
+        <div className="flex items-center gap-3 border-b border-[var(--border)] px-5 py-4 sm:px-6 sm:py-5">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--cta-bg)] text-[var(--cta-fg)]">
             <Sparkles size={18} />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <h2 className="font-semibold">AI Career Assistant</h2>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               Get personalized advice based on your job search.
             </p>
           </div>
         </div>
 
-        <div className="min-h-[320px] p-6">
+        <div className="min-h-[300px] p-4 sm:p-6">
           <div className="max-w-2xl space-y-4">
             {messages.length === 0 && (
               <div className="flex gap-3">
@@ -255,10 +278,10 @@ function AICareer() {
                   <Sparkles size={15} />
                 </div>
 
-                <div className="rounded-2xl rounded-tl-sm border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3">
-                  <p className="text-sm leading-6 text-[var(--text-secondary)]">
+                <div className="min-w-0 rounded-2xl rounded-tl-sm border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3">
+                  <p className="break-words text-sm leading-6 text-[var(--text-secondary)]">
                     Hi! I&apos;m your AI Career Assistant. Ask me anything about
-                    your job search.
+                    your job search, interview pipeline, or next steps.
                   </p>
                 </div>
               </div>
@@ -278,13 +301,27 @@ function AICareer() {
                 )}
 
                 <div
-                  className={`max-w-xl rounded-2xl px-4 py-3 ${
+                  className={`min-w-0 max-w-[85%] rounded-2xl px-4 py-3 sm:max-w-xl ${
                     message.role === "user"
                       ? "rounded-tr-sm bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                      : "rounded-tl-sm border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)]"
+                      : message.isError
+                        ? "rounded-tl-sm border border-red-500/25 bg-[var(--error-soft)] text-[var(--error)]"
+                        : "rounded-tl-sm border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)]"
                   }`}
                 >
-                  <p className="text-sm leading-6">{message.content}</p>
+                  {message.role === "assistant" && !message.isError ? (
+                    <SafeMarkdown content={message.content} />
+                  ) : (
+                    <p className="whitespace-pre-wrap break-words text-sm leading-6">
+                      {message.content}
+                    </p>
+                  )}
+
+                  {message.provider && (
+                    <p className="mt-1.5 text-[10px] text-[var(--text-muted)]">
+                      Via {message.provider}
+                    </p>
+                  )}
                 </div>
               </div>
             ))}
@@ -317,14 +354,14 @@ function AICareer() {
                 }
               }}
               placeholder="Ask about your job search..."
-              className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
+              className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-3 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
             />
 
             <button
               type="button"
               onClick={handleAskAI}
               disabled={aiLoading || !question.trim()}
-              className="rounded-xl bg-[var(--cta-bg)] px-5 py-3 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="shrink-0 rounded-xl bg-[var(--cta-bg)] px-5 py-3 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {aiLoading ? "Thinking..." : "Ask AI"}
             </button>
@@ -353,9 +390,9 @@ function StatCard({ title, value, description, icon: Icon }) {
 
 function Insight({ label, value }) {
   return (
-    <div className="flex items-center justify-between border-b border-[var(--border)] pb-4 last:border-0">
+    <div className="flex items-center justify-between gap-4 border-b border-[var(--border)] pb-4 last:border-0">
       <span className="text-sm text-[var(--text-secondary)]">{label}</span>
-      <span className="text-sm font-medium text-[var(--text-primary)]">
+      <span className="truncate text-sm font-medium text-[var(--text-primary)]">
         {value}
       </span>
     </div>

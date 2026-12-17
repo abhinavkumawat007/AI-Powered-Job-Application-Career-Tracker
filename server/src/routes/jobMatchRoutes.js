@@ -6,6 +6,7 @@ const upload = require("../middlewares/uploadMiddleware");
 
 const {
   matchJobDescription,
+  getJobMatchFeedback,
 } = require("../controllers/jobMatchController");
 
 router.post(
@@ -14,5 +15,7 @@ router.post(
   upload.single("resume"),
   matchJobDescription
 );
+
+router.post("/feedback", protect, getJobMatchFeedback);
 
 module.exports = router;

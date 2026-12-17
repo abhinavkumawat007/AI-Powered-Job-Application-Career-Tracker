@@ -1,66 +1,130 @@
 let geminiClient = null;
+let cachedApiKey = null;
+
+const getDefaultGeminiModel = () =>
+  process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
 
 const getGeminiClient = async () => {
-    if (geminiClient) {
-        return geminiClient;
-    }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    const err = new Error("GEMINI_API_KEY is not configured");
+    err.code = "MISSING_API_KEY";
+    err.status = 401;
+    throw err;
+  }
 
-    const { GoogleGenAI } = await import("@google/genai");
-
-    geminiClient = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-    });
-
+  if (geminiClient && cachedApiKey === apiKey) {
     return geminiClient;
+  }
+
+  const { GoogleGenAI } = await import("@google/genai");
+  geminiClient = new GoogleGenAI({ apiKey });
+  cachedApiKey = apiKey;
+
+  return geminiClient;
 };
 
-const generateWithGemini = async (prompt) => {
-    if (!process.env.GEMINI_API_KEY) {
-        throw new Error("GEMINI_API_KEY is not configured");
+const createTimeoutSignal = (timeoutMs, externalSignal) => {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Gemini request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal.reason || new Error("Request aborted"));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
+  }
 
-    const ai = await getGeminiClient();
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  };
 
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
+};
+
+const generateWithGemini = async (
+  prompt,
+  {
+    systemInstruction,
+    responseSchema,
+    expectJson = true,
+    timeoutMs = 8000,
+    signal,
+    model = getDefaultGeminiModel(),
+  } = {}
+) => {
+  const ai = await getGeminiClient();
+  const { signal: combinedSignal, didTimeout, cleanup } = createTimeoutSignal(
+    timeoutMs,
+    signal
+  );
+
+  const config = {
+    abortSignal: combinedSignal,
+    httpOptions: {
+      timeout: timeoutMs,
+      retryOptions: {
+        attempts: 1,
+      },
+    },
+  };
+
+  if (systemInstruction) {
+    config.systemInstruction = systemInstruction;
+  }
+
+  if (expectJson) {
+    config.responseMimeType = "application/json";
+    if (responseSchema) {
+      config.responseSchema = responseSchema;
+    }
+  }
+
+  try {
     const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: prompt,
-        config: {
-            responseMimeType: "application/json",
-            responseSchema: {
-                type: "object",
-                properties: {
-                    summary: {
-                        type: "string",
-                    },
-                    keywordGaps: {
-                        type: "array",
-                        items: {
-                            type: "string",
-                        },
-                    },
-                    recommendations: {
-                        type: "array",
-                        items: {
-                            type: "string",
-                        },
-                    },
-                },
-                required: [
-                    "summary",
-                    "keywordGaps",
-                    "recommendations",
-                ],
-            },
-        },
+      model,
+      contents: prompt,
+      config,
     });
 
-    if (!response.text) {
-        throw new Error("Gemini returned an empty response");
+    if (!response?.text || !String(response.text).trim()) {
+      throw new Error("Gemini returned an empty response");
     }
 
-    return JSON.parse(response.text);
+    return String(response.text);
+  } catch (error) {
+    if (didTimeout() || error?.name === "AbortError") {
+      const timeoutErr = new Error(
+        `Gemini request timed out after ${timeoutMs}ms`
+      );
+      timeoutErr.code = "ETIMEDOUT";
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw error;
+  } finally {
+    cleanup();
+  }
 };
 
 module.exports = {
-    generateWithGemini,
+  generateWithGemini,
+  getDefaultGeminiModel,
 };

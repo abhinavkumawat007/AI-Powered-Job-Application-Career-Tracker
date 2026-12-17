@@ -8,6 +8,10 @@ import {
 } from "lucide-react";
 
 import api, { getStoredUser } from "../services/api";
+import {
+  readVersionedAssessmentSummary,
+  getDashboardScoreDisplay,
+} from "../lib/assessmentAdapters";
 import ApplicationModal from "../components/dashboard/ApplicationModal";
 import StatCard from "../components/dashboard/StatCard";
 import ApplicationChart from "../components/dashboard/ApplicationChart";
@@ -71,6 +75,11 @@ function Dashboard() {
 
   const resumeScoreKey = user.id ? `resumeScore_${user.id}` : "resumeScore";
   const resumeScore = Number(localStorage.getItem(resumeScoreKey) || 0);
+  const assessmentSummary = readVersionedAssessmentSummary(user.id);
+  const scoreDisplay = getDashboardScoreDisplay({
+    summary: assessmentSummary,
+    legacyScore: resumeScore,
+  });
 
   const notifications = [];
   const now = new Date();
@@ -202,7 +211,7 @@ function Dashboard() {
               </button>
 
               {showNotifications && (
-                <div className="absolute right-0 top-12 z-40 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-lg)]">
+                <div className="fixed inset-x-3 top-20 z-40 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-lg)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-12 sm:w-80">
                   <div className="border-b border-[var(--border)] px-4 py-4">
                     <div className="flex items-center justify-between">
                       <div>
@@ -313,9 +322,27 @@ function Dashboard() {
         />
 
         <StatCard
-          title="Resume Score"
-          value={resumeScore ? `${resumeScore}%` : "—"}
-          description="ATS compatibility"
+          title={
+            scoreDisplay.mode === "v1"
+              ? "Resume Assessment"
+              : scoreDisplay.mode === "legacy"
+                ? "Legacy Readiness"
+                : "Resume Score"
+          }
+          value={
+            scoreDisplay.mode === "v1"
+              ? `${scoreDisplay.atsDisplay} / ${scoreDisplay.qualityDisplay}`
+              : scoreDisplay.legacyScore !== null
+                ? `${scoreDisplay.legacyScore}%`
+                : "—"
+          }
+          description={
+            scoreDisplay.mode === "v1"
+              ? `Parse Readiness (Beta) / Resume Quality${scoreDisplay.hasLegacyUnrangedV1 ? " (*re-analyze for range)" : ""}`
+              : scoreDisplay.mode === "legacy"
+                ? "Legacy readiness score (re-analyze for beta range)"
+                : "Analyze resume to score"
+          }
           trend={null}
           icon={FileText}
         />
@@ -324,7 +351,11 @@ function Dashboard() {
       {/* Main grid */}
       <section className="grid gap-6 xl:grid-cols-[1.5fr_1fr]">
         <ApplicationChart applications={applications} />
-        <AIInsights applications={applications} resumeScore={resumeScore} />
+        <AIInsights
+          applications={applications}
+          resumeScore={resumeScore}
+          scoreDisplay={scoreDisplay}
+        />
       </section>
 
       {/* Applications */}

@@ -6,6 +6,7 @@ const upload = require("../middlewares/uploadMiddleware");
 
 const {
   analyzeResume,
+  getResumeFeedback,
 } = require("../controllers/resumeController");
 
 router.post(
@@ -14,5 +15,7 @@ router.post(
   upload.single("resume"),
   analyzeResume
 );
+
+router.post("/feedback", protect, getResumeFeedback);
 
 module.exports = router;
