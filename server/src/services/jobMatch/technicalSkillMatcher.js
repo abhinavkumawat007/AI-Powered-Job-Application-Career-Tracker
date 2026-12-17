@@ -17,6 +17,9 @@ const {
   stripBulletPrefix,
   redactSensitiveText,
   segmentEntries,
+  isTechStackLine,
+  isRealContributionSentence,
+  entryHasRealContributionSentence,
 } = require("../resumeQuality/resumeContentParser");
 
 // Future learning intentions or negations MUST NEVER grant current proficiency points
@@ -160,12 +163,33 @@ const evaluateSingleSkillItem = (item, evidenceMap, cleanedParsedResume, priorit
       evidenceTier = "unrelated_prose";
     }
 
-    // Grab redacted line snippet prioritizing practical/project lines first
+    // Grab redacted line snippet prioritizing real contribution bullets over stack lines when appropriate
     let matchedLine = null;
-    for (const line of [...practicalLines, ...skillsLines, ...summaryLines]) {
-      if (extractSkills(line).includes(item.key)) {
-        matchedLine = redactSensitiveText(line).slice(0, 120);
-        break;
+    if (
+      evidenceTier === "detailed_implementation" ||
+      evidenceTier === "clear_contribution"
+    ) {
+      for (const line of practicalLines) {
+        if (
+          !isTechStackLine(line) &&
+          isRealContributionSentence(line) &&
+          extractSkills(line).includes(item.key)
+        ) {
+          matchedLine = redactSensitiveText(line).slice(0, 120);
+          break;
+        }
+      }
+    }
+    if (!matchedLine) {
+      const fallbackPool =
+        evidenceTier === "explicit_declaration"
+          ? [...skillsLines, ...summaryLines]
+          : [...practicalLines, ...skillsLines, ...summaryLines];
+      for (const line of fallbackPool) {
+        if (extractSkills(line).includes(item.key)) {
+          matchedLine = redactSensitiveText(line).slice(0, 120);
+          break;
+        }
       }
     }
 
@@ -182,15 +206,25 @@ const evaluateSingleSkillItem = (item, evidenceMap, cleanedParsedResume, priorit
     };
   }
 
-  // Conservative custom / unfamiliar technology matching (verbatim word-safe)
+  // Conservative custom / unfamiliar technology matching (verbatim word-safe, same shared stack/contribution rules)
   const term = item.name;
-  for (const line of practicalLines) {
-    if (containsSkill(line, term)) {
-      const isTagLine = /^(?:tech(?:nologies)?(?:\s+used)?|tech\s*stack|tools?|environment|stack|skills?\s*used)\s*:/i.test(line);
+  const entryBuckets = [
+    ...(cleanedParsedResume.experienceEntries || []),
+    ...(cleanedParsedResume.projectEntries || []),
+    ...(cleanedParsedResume.researchEntries || []),
+  ];
+  for (const entry of entryBuckets) {
+    const entrySubstantive = entryHasRealContributionSentence(entry);
+    const entryTitle = entry.title || "";
+    for (const rawLine of entry.lines || []) {
+      const line = stripBulletPrefix(rawLine).trim();
+      if (!line || !containsSkill(line, term)) continue;
+      const isTagLine = isTechStackLine(line, { entryTitle });
       const customLevel = classifyClauseLevel(line, {
         isTagLine,
-        isSubstantiveEntry: practicalLines.length >= 2,
+        isSubstantiveEntry: entrySubstantive,
       });
+      if (customLevel === "unrelated_only") continue;
       const tierMap = {
         detailed_implementation: { tier: "detailed_implementation", ratio: EVIDENCE_WEIGHTS.PRACTICAL },
         clear_contribution: { tier: "clear_contribution", ratio: EVIDENCE_WEIGHTS.CLEAR_CONTRIBUTION },

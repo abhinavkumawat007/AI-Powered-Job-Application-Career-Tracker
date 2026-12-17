@@ -1,4 +1,4 @@
-const ENGINE_VERSION = "resume-quality-v1.1.0";
+const ENGINE_VERSION = "resume-quality-v1.3.0";
 const MIN_QUALITY_COVERAGE = 75; // Unrounded percentage; internal engineering safeguard
 
 const STATUS = {
@@ -89,7 +89,7 @@ const BOUNDARY_NOTES = [
   "Practical Skill Evidence measures contextual integration of skills in work/projects versus list-only or bare mentions, without rewarding raw skill counts or aliases.",
   "Achievements & Impact evaluates deliverables, resolved engineering problems, reliability/testing outcomes, research, and non-trivial metrics while deduplicating equivalent claims.",
   "Writing Quality checks substance over filler and contextual keyword repetition without deducting for concise resume bullet fragments or duplicating ATS layout/heading checks.",
-  "Completeness & Organization checks section substance and content grouping without duplicating ATS Compatibility parseability checks or penalizing page count.",
+  "Completeness & Organization checks section substance and content grouping without duplicating Parse Readiness parseability checks or penalizing page count.",
 ];
 
 const roundTwo = (num) => Math.round(Number(num || 0) * 100) / 100;

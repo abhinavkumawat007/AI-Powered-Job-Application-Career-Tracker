@@ -1,4 +1,4 @@
-const ENGINE_VERSION = "job-match-v1.1.0";
+const ENGINE_VERSION = "job-match-v1.3.0";
 const MIN_MATCH_COVERAGE = 75; // Unrounded percentage; internal engineering safeguard
 
 const REQ_STATUS = {
@@ -63,7 +63,7 @@ const EVIDENCE_WEIGHTS = {
 };
 
 const METHODOLOGY_NOTE =
-  "CareerAI Job Match Score is an internal, deterministic job-relevance heuristic independent of ATS Compatibility and Resume Quality scores. It evaluates alignment based solely on supplied resume and job description text and does not represent hiring probability or an employer decision.";
+  "CareerAI Job Match Score is an internal, deterministic job-relevance heuristic independent of Parse Readiness and Resume Quality scores. It evaluates alignment based solely on supplied resume and job description text and does not represent hiring probability or an employer decision.";
 
 const COVERAGE_NOTE =
   "The 75% minimum assessment coverage threshold is an internal engineering safeguard evaluated before rounding. Category weights allocate evenly across applicable requirement groups before evaluation; only genuinely ambiguous or unassessable requirements sit outside assessable weight as Unverified (0 automatic credit), while missing candidate evidence remains assessable with 0 credit.";

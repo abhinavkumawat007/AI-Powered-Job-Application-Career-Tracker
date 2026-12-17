@@ -3,6 +3,7 @@ const {
   CRITERIA_WEIGHTS,
   STATUS,
   CAREER_STAGE,
+  roundTwo,
   createQualityCheck,
 } = require("./resumeQualityConfig");
 const { extractSkills } = require("../../utils/skillUtils");
@@ -10,6 +11,8 @@ const {
   redactSensitiveText,
   stripBulletPrefix,
   segmentEntries,
+  isTechStackLine,
+  TAG_LIST_PREFIX_REGEX,
 } = require("./resumeContentParser");
 
 const STOPWORDS = new Set([
@@ -49,11 +52,87 @@ const GENERIC_STUB_REGEX =
 
 // Individual/team technical responsibility verbs + concrete noun/action
 const CONTRIBUTION_REGEX =
-  /\b(?:implemented|engineered|architected|designed|developed|built|integrated|refactored|optimized|automated|configured|wrote|tested|debugged|resolved|migrated|deployed|containerized|secured|validated|structured|modeled|analyzed|authored|coordinated|maintained|owned)\s+(?:[a-z0-9+#./-]+\s+){1,6}[a-z0-9+#.-]+/i;
+  /\b(?:implemented|engineered|architected|designed|developed|built|integrated|refactored|optimized|automated|configured|wrote|tested|debugged|resolved|migrated|deployed|containerized|secured|validated|structured|modeled|analyzed|authored|coordinated|maintained|owned|eliminated|reduced|improved|evaluated|compared|trained)\s+(?:[a-z0-9+#./-]+\s+){1,6}[a-z0-9+#.-]+/i;
 
-// Concrete non-dictionary technical methods & engineering concepts (so non-AI/non-cloud stacks still score fairly)
+const ACTION_VERB_REGEX =
+  /\b(?:implemented|engineered|architected|designed|developed|built|integrated|refactored|optimized|automated|configured|wrote|tested|debugged|resolved|migrated|deployed|containerized|secured|validated|structured|modeled|analyzed|authored|coordinated|maintained|owned|eliminated|reduced|improved|evaluated|compared|trained|created|launched|delivered|streamlined|prevented)\b/i;
+
+// Reason, trade-off, or concrete qualitative/engineering outcome (numbers NOT mandatory)
+const REASON_TRADEOFF_OUTCOME_REGEX =
+  /\b(?:because|so\s+that|in\s+order\s+to|to\s+(?:prevent|ensure|reduce|improve|support|handle|avoid|track|verify|automate|scale|serve|maintain|eliminate|enforce|protect|isolate)|for\s+(?:reliability|scalability|security|maintainability|tracking|role[- ]based|clean|fast|low[- ]latency|[a-z]+\s+(?:tracking|validation|workflow|workflows|auth(?:entication)?|isolation|access|models?))|enabling|allowing|ensuring|preventing|eliminating|reducing|improving|achieving|resolving|covering|resulting\s+in|instead\s+of|rather\s+than|over\s+[a-z]+\s+polling|without\s+(?:blocking|data\s+leakage|duplicat\w+|locking|manual)|trade[- ]?off|regression\s+(?:test\s+)?suites?|unit\s+tests?|integration\s+tests?|automated\s+tests?|fault[- ]toleran\w*|graceful\s+degradation|leak[- ]free|idempoten\w*|deadlock|race\s+condition|shipped|completed|delivered|benchmarked)\b/i;
+
+const CONNECTING_PROSE_WORDS = new Set([
+  "the", "a", "an", "to", "for", "of", "in", "on", "by", "with", "using", "via",
+  "from", "into", "that", "which", "while", "because", "so", "without", "instead",
+  "over", "and", "ensuring", "preventing", "reducing", "improving", "enabling",
+]);
+
+/**
+ * Identifies keyword lists, labeled/unlabeled tech-stack lines, or comma/slash-heavy keyword soup
+ * lacking real sentence grammar.
+ */
+const isKeywordSoupOrTagLine = (line, { entryTitle = "" } = {}) => {
+  const clean = stripBulletPrefix(line).trim();
+  if (!clean) return true;
+  if (isTechStackLine(clean, { entryTitle })) return true;
+
+  const words = clean.split(/\s+/).filter(Boolean);
+  const commaParts = clean.split(/[,;|•·/]+/).map((p) => p.trim()).filter(Boolean);
+  const hasAction = ACTION_VERB_REGEX.test(clean);
+  const proseGlueCount = words.filter((w) =>
+    CONNECTING_PROSE_WORDS.has(w.toLowerCase().replace(/[^a-z]/g, ""))
+  ).length;
+
+  if (!hasAction && commaParts.length >= 2) return true;
+  if (!hasAction && words.length >= 4 && proseGlueCount === 0) return true;
+  if (commaParts.length >= 4 && proseGlueCount <= 1 && !hasAction) return true;
+  return false;
+};
+
+/**
+ * Checks whether a sentence contains an action, a method/tool, AND a reason, trade-off, or outcome.
+ */
+const analyzeSentenceTriad = (line, { entryTitle = "" } = {}) => {
+  const clean = stripBulletPrefix(line).trim();
+  const isTag = isTechStackLine(clean, { entryTitle }) || TAG_LIST_PREFIX_REGEX.test(clean);
+  const isSoup = isKeywordSoupOrTagLine(clean, { entryTitle });
+  const isStub = GENERIC_STUB_REGEX.test(clean);
+  const words = clean.split(/\s+/).filter(Boolean);
+
+  if (isTag || isSoup || isStub || words.length < 6) {
+    return {
+      isRealSentence: false,
+      isTag,
+      isSoup,
+      hasAction: false,
+      hasMethod: false,
+      hasReasonOrOutcome: false,
+      hasFullTriad: false,
+    };
+  }
+
+  const hasAction = ACTION_VERB_REGEX.test(clean) || CONTRIBUTION_REGEX.test(clean);
+  const hasMethod =
+    extractSkills(clean).length > 0 ||
+    METHOD_TERM_REGEX.test(clean) ||
+    Object.values(DEPTH_DIMENSIONS).some((r) => r.test(clean));
+  const hasReasonOrOutcome =
+    REASON_TRADEOFF_OUTCOME_REGEX.test(clean) || /\d+%/.test(clean);
+
+  return {
+    isRealSentence: true,
+    isTag: false,
+    isSoup: false,
+    hasAction,
+    hasMethod,
+    hasReasonOrOutcome,
+    hasFullTriad: hasAction && hasMethod && hasReasonOrOutcome,
+  };
+};
+
+// Concrete non-dictionary technical methods & engineering concepts
 const METHOD_TERM_REGEX =
-  /\b(?:rest(?:ful)?\s*api|graphql|grpc|websocket|mvc|mvvm|clean\s+architecture|microservices?|monolith|state\s+management|pagination|indexing|caching|transactions?|migrations?|normalization|role[- ]based\s+access|rbac|oauth|session\s+management|webhook|rate\s+limit(?:ing)?|cron|queue|worker|unit\s+test(?:ing|s)?|integration\s+test(?:ing|s)?|end[- ]to[- ]end|e2e|tdd|regression|ci\/cd|responsive\s+design|accessibility|ssr|seo|etl|data\s+cleaning|feature\s+engineering|cross[- ]validation|regression\s+modeling|classification|cli|socket|multithreading|concurrency|async(?:hronous)?)\b/i;
+  /\b(?:rest(?:ful)?\s*api|graphql|grpc|websocket|mvc|mvvm|clean\s+architecture|microservices?|monolith|state\s+management|pagination|indexing|caching|transactions?|migrations?|normalization|role[- ]based\s+access|rbac|oauth|session\s+management|webhook|rate\s+limit(?:ing)?|cron|queue|worker|unit\s+test(?:ing|s)?|integration\s+test(?:ing|s)?|automated\s+tests?|(?:rest|api|input|schema)\s+validation|end[- ]to[- ]end|e2e|tdd|regression|ci\/cd|responsive\s+design|accessibility|ssr|seo|etl|data\s+cleaning|feature\s+engineering|cross[- ]validation|regression\s+modeling|classification|cli|socket|multithreading|concurrency|async(?:hronous)?)\b/i;
 
 // 4 distinct dimensions of technical depth
 const DEPTH_DIMENSIONS = {
@@ -71,59 +150,145 @@ const HYPE_ONLY_REGEX =
   /\b(?:world[- ]class|revolutionary|cutting[- ]edge|industry[- ]leading|best[- ]in[- ]class|production[- ]grade|unmatched|next[- ]gen)\b/i;
 
 /**
- * Evaluates Experience and Project Descriptions (25 points).
- * Prioritizes evidence quality, technical depth, and concrete contributions
- * over raw entry count; adapts expectations neutrally by career stage.
+ * Scores a single project or role entry independently across the 4 Experience & Project criteria.
+ * Requires real sentences with action + method + reason/trade-off/outcome for full marks;
+ * keyword soup/tag lists earn minimal credit. Numbers are never mandatory.
+ */
+const scoreSingleEntry = (entry) => {
+  const titleClean = stripBulletPrefix(entry?.title || "").trim();
+  const bodyRaw = (entry?.lines || [])
+    .map(stripBulletPrefix)
+    .map((l) => l.trim())
+    .filter((l) => l && l !== titleClean);
+
+  const uniqueLines = deduplicateLines(
+    bodyRaw.length > 0 ? bodyRaw : titleClean ? [titleClean] : []
+  );
+
+  const analyzed = uniqueLines.map((line) => ({
+    line,
+    ...analyzeSentenceTriad(line, { entryTitle: titleClean }),
+    isGenericStub: GENERIC_STUB_REGEX.test(line),
+  }));
+
+  const realSentences = analyzed.filter((a) => a.isRealSentence);
+  const fullTriadSentences = realSentences.filter((a) => a.hasFullTriad);
+  const genericProseSentences = analyzed.filter((a) => a.isGenericStub && !a.isTag && !a.isSoup);
+  const soupOrTagCount = analyzed.filter((a) => a.isTag || a.isSoup).length;
+
+  // 1. Scope & Purpose (6) — keyword soup earns 0; generic prose sentence earns minimal 1
+  const scopeSentences = realSentences.filter((a) => CONCRETE_SCOPE_REGEX.test(a.line));
+  let scope = 0;
+  if (scopeSentences.length >= 1 && fullTriadSentences.length >= 1) {
+    scope = 6;
+  } else if (scopeSentences.length >= 2 || (scopeSentences.length === 1 && realSentences.length >= 2)) {
+    scope = 6;
+  } else if (scopeSentences.length === 1 || realSentences.length >= 1) {
+    scope = 3;
+  } else if (genericProseSentences.length >= 1) {
+    scope = 1;
+  }
+
+  // 2. Responsibilities & Action (7) — keyword soup earns 0; generic prose earns minimal 2
+  const contribSentences = realSentences.filter((a) => a.hasAction && CONTRIBUTION_REGEX.test(a.line));
+  let responsibilities = 0;
+  if (fullTriadSentences.length >= 1 && contribSentences.length >= 1) {
+    responsibilities = 7;
+  } else if (contribSentences.length >= 2) {
+    responsibilities = 5;
+  } else if (contribSentences.length === 1 || realSentences.some((a) => a.hasAction)) {
+    responsibilities = 3;
+  } else if (genericProseSentences.length >= 1) {
+    responsibilities = 2;
+  }
+
+  // 3. Methods & Tools (6) — keyword lists earn little (only 1 pt total, never competitive with sentences)
+  const methodTriads = realSentences.filter((a) => a.hasFullTriad);
+  const methodSentences = realSentences.filter((a) => a.hasMethod && a.hasAction);
+  let methods = 0;
+  if (methodTriads.length >= 1 && methodSentences.length >= 1) {
+    methods = 6;
+  } else if (methodSentences.length >= 2) {
+    methods = 5;
+  } else if (methodSentences.length === 1) {
+    methods = 3;
+  } else if (soupOrTagCount > 0) {
+    methods = 1;
+  }
+
+  // 4. Technical Depth (6) — requires real sentences; keyword soup earns 0
+  const matchedDims = new Set();
+  for (const [dimName, regex] of Object.entries(DEPTH_DIMENSIONS)) {
+    if (
+      realSentences.some(
+        (a) => regex.test(a.line) && a.hasAction && (!HYPE_ONLY_REGEX.test(a.line) || CONTRIBUTION_REGEX.test(a.line))
+      )
+    ) {
+      matchedDims.add(dimName);
+    }
+  }
+  let depth = 0;
+  if (matchedDims.size >= 2 || (matchedDims.size >= 1 && fullTriadSentences.length >= 2)) {
+    depth = 6;
+  } else if (matchedDims.size === 1) {
+    depth = 3;
+  }
+
+  return {
+    scope,
+    responsibilities,
+    methods,
+    depth,
+    matchedDims: [...matchedDims],
+    fullTriadCount: fullTriadSentences.length,
+    realSentenceCount: realSentences.length,
+    soupOrTagCount,
+    sampleContribution: contribSentences[0]?.line || null,
+  };
+};
+
+/**
+ * Evaluates Experience and Project Descriptions (25 points) by scoring each
+ * project/role entry separately and averaging across all evaluated entries.
  */
 const assessExperienceAndProjects = (parsedResume) => {
   const {
     sections,
     experienceEntries,
     projectEntries,
+    researchEntries = [],
     careerStage,
   } = parsedResume;
 
-  const expLines = sections.experience?.lines || [];
-  const projLines = sections.projects?.lines || [];
+  const expList = Array.isArray(experienceEntries) ? experienceEntries : [];
+  const projList = Array.isArray(projectEntries) ? projectEntries : [];
+  const resList = Array.isArray(researchEntries) ? researchEntries : [];
 
-  // Select evidence pool according to career stage without double-penalizing missing optional track
-  let scopedLines = [];
-  let entryCount = 0;
-
-  if (careerStage.stage === CAREER_STAGE.EXPERIENCED) {
-    // Experienced candidates need NOT list personal projects when work entries demonstrate capability
-    scopedLines = expLines.length > 0 ? [...expLines, ...projLines] : [...projLines];
-    entryCount = experienceEntries.length > 0 ? experienceEntries.length : projectEntries.length;
-  } else if (careerStage.stage === CAREER_STAGE.EARLY_CAREER) {
-    // Early-career candidates are evaluated fairly on projects + internships/research
-    scopedLines = [...projLines, ...expLines];
-    entryCount = projectEntries.length + experienceEntries.length;
-  } else {
-    scopedLines = [...expLines, ...projLines];
-    entryCount = experienceEntries.length + projectEntries.length;
+  let entriesToScore = [...expList, ...projList, ...resList];
+  if (entriesToScore.length === 0) {
+    const fallbackLines = [
+      ...(sections.experience?.lines || []),
+      ...(sections.projects?.lines || []),
+      ...(sections.research?.lines || []),
+    ].filter(Boolean);
+    if (fallbackLines.length > 0) {
+      entriesToScore = segmentEntries(fallbackLines);
+    }
   }
-
-  // Filter out pure header lines that carry only titles/dates from line-level quality counts
-  const rawEntries = [
-    ...(experienceEntries || []),
-    ...(projectEntries || []),
-  ];
-  const uniqueDescriptiveLines = deduplicateLines(scopedLines);
 
   const stageNote =
     careerStage.stage === CAREER_STAGE.EXPERIENCED
-      ? "Experienced profile evaluated primarily on practical roles (personal projects optional)."
+      ? "Experienced profile evaluated per role/project and averaged equally."
       : careerStage.stage === CAREER_STAGE.EARLY_CAREER
-      ? "Early-career profile evaluated fairly on projects and internships without full-time penalty."
-      : "Neutral evaluation across available practical experience and project entries.";
+      ? "Early-career profile evaluated per project/internship and averaged fairly."
+      : "Neutral per-entry evaluation averaged across available experience and project entries.";
 
-  if (uniqueDescriptiveLines.length === 0) {
-    const emptyReason =
-      "No experience or project descriptions were found to evaluate.";
+  if (entriesToScore.length === 0) {
+    const emptyReason = "No experience or project descriptions were found to evaluate.";
     const rec =
       careerStage.stage === CAREER_STAGE.EARLY_CAREER
-        ? "Add at least one academic, personal, or internship project detailing what you built, your contributions, and tools used."
-        : "Add role or project entries describing scope, your contributions, tools used, and technical decisions.";
+        ? "Add at least one academic, personal, or internship project describing action, method, and reason/outcome."
+        : "Add role or project entries describing scope, action, method, and reason, trade-off, or outcome.";
 
     return [
       createQualityCheck({
@@ -145,7 +310,7 @@ const assessExperienceAndProjects = (parsedResume) => {
         evidence: emptyReason,
         explanation: "Cannot verify personal or technical contributions without entries.",
         recommendation:
-          "Describe specific modules, features, or workflows you designed, implemented, or tested.",
+          "Write full sentences covering what you built (action), how (method), and why/result (reason or outcome).",
       }),
       createQualityCheck({
         id: "exp_methods_tools",
@@ -156,7 +321,7 @@ const assessExperienceAndProjects = (parsedResume) => {
         evidence: emptyReason,
         explanation: "No technologies or methodologies linked to project/role work.",
         recommendation:
-          "Connect specific frameworks, languages, databases, or engineering practices directly to your deliverables.",
+          "Explain how frameworks, languages, or methods were applied in sentences rather than listing keyword stacks.",
       }),
       createQualityCheck({
         id: "exp_technical_depth",
@@ -165,163 +330,96 @@ const assessExperienceAndProjects = (parsedResume) => {
         earnedPoints: 0,
         status: STATUS.FAILED,
         evidence: emptyReason,
-        explanation: "No technical challenges, architecture decisions, or verification mechanisms described.",
+        explanation: "No technical challenges, trade-offs, or verification mechanisms described.",
         recommendation:
-          "Highlight architectural decisions, edge cases handled, performance fixes, or testing approaches.",
+          "Highlight architectural choices, trade-offs, error handling, or testing approaches in complete sentences.",
       }),
     ];
   }
 
-  // 1. exp_purpose_scope (6 pts) — single substantial project/role eligible for full 6 pts
-  const concreteScopeLines = uniqueDescriptiveLines.filter(
-    (l) => !GENERIC_STUB_REGEX.test(l) && CONCRETE_SCOPE_REGEX.test(l)
-  );
-  const informativeNonGenericLines = uniqueDescriptiveLines.filter(
-    (l) => !GENERIC_STUB_REGEX.test(l) && l.split(/\s+/).length >= 6
-  );
+  const perEntry = entriesToScore.map(scoreSingleEntry);
+  const n = perEntry.length;
+  const avg = (key) => roundTwo(perEntry.reduce((sum, e) => sum + e[key], 0) / n);
 
-  let scopePoints = 0;
-  let scopeStatus = STATUS.FAILED;
-  if (
-    concreteScopeLines.length >= 2 ||
-    (concreteScopeLines.length >= 1 && informativeNonGenericLines.length >= 2)
-  ) {
-    scopePoints = 6;
-    scopeStatus = STATUS.PASSED;
-  } else if (concreteScopeLines.length === 1 || informativeNonGenericLines.length >= 1) {
-    scopePoints = 3;
-    scopeStatus = STATUS.PARTIALLY_PASSED;
-  }
+  const scopePoints = avg("scope");
+  const respPoints = avg("responsibilities");
+  const methodsPoints = avg("methods");
+  const depthPoints = avg("depth");
+
+  const statusFor = (earned, max) => {
+    if (earned >= max * 0.85) return STATUS.PASSED;
+    if (earned > 0) return STATUS.PARTIALLY_PASSED;
+    return STATUS.FAILED;
+  };
+
+  const fullTriadTotal = perEntry.reduce((s, e) => s + e.fullTriadCount, 0);
+  const totalSoupLines = perEntry.reduce((s, e) => s + e.soupOrTagCount, 0);
+  const allMatchedDims = [...new Set(perEntry.flatMap((e) => e.matchedDims))];
+  const sampleLine = perEntry.find((e) => e.sampleContribution)?.sampleContribution;
+  const respSample = sampleLine
+    ? redactSensitiveText(sampleLine).slice(0, 100)
+    : "No full contribution sentences detected.";
 
   const scopeCheck = createQualityCheck({
     id: "exp_purpose_scope",
     category: CATEGORY_META.EXPERIENCE_PROJECTS.id,
     maxWeight: CRITERIA_WEIGHTS.exp_purpose_scope,
     earnedPoints: scopePoints,
-    status: scopeStatus,
-    evidence: `${concreteScopeLines.length} concrete scope/functionality statement(s) across ${entryCount || 1} unique entry/entries.`,
-    explanation: `${stageNote} Evaluates whether descriptions communicate clear system purpose and implemented functionality rather than generic titles.`,
+    status: statusFor(scopePoints, CRITERIA_WEIGHTS.exp_purpose_scope),
+    evidence: `Scored ${n} project/role entry/entries independently (avg ${scopePoints}/${CRITERIA_WEIGHTS.exp_purpose_scope}); ${fullTriadTotal} sentence(s) connect action, method, and reason/outcome.`,
+    explanation: `${stageNote} Requires concrete functionality in real sentences rather than bare titles or keyword lists.`,
     recommendation:
-      scopeStatus === STATUS.PASSED
+      scopePoints >= CRITERIA_WEIGHTS.exp_purpose_scope * 0.85
         ? null
-        : "Clarify each project or role's concrete purpose and implemented features rather than listing generic project titles.",
+        : "Give every listed project or role a clear sentence explaining what system was built and why.",
   });
-
-  // 2. exp_responsibilities (7 pts) — single strong role/project with >=2 contribution details gets full 7 pts
-  const contributionLines = uniqueDescriptiveLines.filter(
-    (l) => !GENERIC_STUB_REGEX.test(l) && CONTRIBUTION_REGEX.test(l)
-  );
-
-  let respPoints = 0;
-  let respStatus = STATUS.FAILED;
-  if (contributionLines.length >= 2) {
-    respPoints = 7;
-    respStatus = STATUS.PASSED;
-  } else if (contributionLines.length === 1) {
-    respPoints = 4;
-    respStatus = STATUS.PARTIALLY_PASSED;
-  }
-
-  const respSample = contributionLines[0]
-    ? redactSensitiveText(contributionLines[0]).slice(0, 110)
-    : "No specific contribution statements detected.";
 
   const respCheck = createQualityCheck({
     id: "exp_responsibilities",
     category: CATEGORY_META.EXPERIENCE_PROJECTS.id,
     maxWeight: CRITERIA_WEIGHTS.exp_responsibilities,
     earnedPoints: respPoints,
-    status: respStatus,
-    evidence: `${contributionLines.length} specific contribution line(s) detected (${respSample}).`,
+    status: statusFor(respPoints, CRITERIA_WEIGHTS.exp_responsibilities),
+    evidence: `Averaged across ${n} entry/entries (${respPoints}/${CRITERIA_WEIGHTS.exp_responsibilities}): ${respSample}`,
     explanation:
-      "Evaluates clarity of concrete responsibilities and implementation actions without assuming solo authorship unless stated.",
+      "Full credit requires real sentences combining an action, a method, and a reason, trade-off, or outcome (numbers optional).",
     recommendation:
-      respStatus === STATUS.PASSED
+      respPoints >= CRITERIA_WEIGHTS.exp_responsibilities * 0.85
         ? null
-        : "State specifically what modules, APIs, workflows, or analyses you implemented or maintained.",
+        : "Rewrite generic bullets or keyword lists into complete sentences stating action, method, and reason or outcome.",
   });
-
-  // 3. exp_methods_tools (6 pts) — evaluates active tools/methods inside descriptive statements
-  const activeMethodLines = uniqueDescriptiveLines.filter((l) => {
-    const isTagOnlyLine = /^(?:tech(?:nologies)?\s*stack|tools?|skills?\s*used)\s*:/i.test(l);
-    if (isTagOnlyLine) return false;
-    const hasSkill = extractSkills(l).length > 0;
-    const hasMethod = METHOD_TERM_REGEX.test(l);
-    return (hasSkill || hasMethod) && l.split(/\s+/).length >= 5;
-  });
-
-  const tagOnlyMethodLines = uniqueDescriptiveLines.filter((l) =>
-    /^(?:tech(?:nologies)?\s*stack|tools?|skills?\s*used)\s*:/i.test(l)
-  );
-
-  let methodsPoints = 0;
-  let methodsStatus = STATUS.FAILED;
-  if (activeMethodLines.length >= 2) {
-    methodsPoints = 6;
-    methodsStatus = STATUS.PASSED;
-  } else if (activeMethodLines.length === 1 || tagOnlyMethodLines.length >= 1) {
-    methodsPoints = 3;
-    methodsStatus = STATUS.PARTIALLY_PASSED;
-  }
 
   const methodsCheck = createQualityCheck({
     id: "exp_methods_tools",
     category: CATEGORY_META.EXPERIENCE_PROJECTS.id,
     maxWeight: CRITERIA_WEIGHTS.exp_methods_tools,
     earnedPoints: methodsPoints,
-    status: methodsStatus,
-    evidence: `${activeMethodLines.length} description line(s) integrate tools/methods into implementation details (${tagOnlyMethodLines.length} tag-only line(s)).`,
+    status: statusFor(methodsPoints, CRITERIA_WEIGHTS.exp_methods_tools),
+    evidence: `Averaged across ${n} entry/entries (${methodsPoints}/${CRITERIA_WEIGHTS.exp_methods_tools}; ${totalSoupLines} tag/keyword-list line(s) given minimal weight).`,
     explanation:
-      "Evaluates whether technologies or engineering methodologies are embedded within described work (AI/cloud tools are not required).",
+      "Technologies or methods embedded inside real action-reason/outcome sentences earn full marks; keyword lists earn little.",
     recommendation:
-      methodsStatus === STATUS.PASSED
+      methodsPoints >= CRITERIA_WEIGHTS.exp_methods_tools * 0.85
         ? null
-        : "Explain how specific tools, libraries, or methods were applied inside your project/role bullets instead of only listing tech stacks.",
+        : "Explain in complete sentences how tools/methods were applied and what problem or trade-off they addressed.",
   });
-
-  // 4. exp_technical_depth (6 pts) — rewards distinct depth dimensions; ignores ungrounded hype adjectives
-  const matchedDimensions = [];
-  for (const [dimName, regex] of Object.entries(DEPTH_DIMENSIONS)) {
-    const hasConcreteMatch = uniqueDescriptiveLines.some(
-      (l) => regex.test(l) && (!HYPE_ONLY_REGEX.test(l) || CONTRIBUTION_REGEX.test(l))
-    );
-    if (hasConcreteMatch) {
-      matchedDimensions.push(dimName);
-    }
-  }
-
-  const hypeLinesCount = uniqueDescriptiveLines.filter(
-    (l) => HYPE_ONLY_REGEX.test(l) && !Object.values(DEPTH_DIMENSIONS).some((r) => r.test(l))
-  ).length;
-
-  let depthPoints = 0;
-  let depthStatus = STATUS.FAILED;
-  if (matchedDimensions.length >= 2) {
-    depthPoints = 6;
-    depthStatus = STATUS.PASSED;
-  } else if (matchedDimensions.length === 1) {
-    depthPoints = 3;
-    depthStatus = STATUS.PARTIALLY_PASSED;
-  }
 
   const depthCheck = createQualityCheck({
     id: "exp_technical_depth",
     category: CATEGORY_META.EXPERIENCE_PROJECTS.id,
     maxWeight: CRITERIA_WEIGHTS.exp_technical_depth,
     earnedPoints: depthPoints,
-    status: depthStatus,
+    status: statusFor(depthPoints, CRITERIA_WEIGHTS.exp_technical_depth),
     evidence:
-      matchedDimensions.length > 0
-        ? `Evidenced ${matchedDimensions.length} technical depth dimension(s): ${matchedDimensions.join(", ")}.`
-        : hypeLinesCount > 0
-        ? "Found unsubstantiated complexity adjectives without concrete architectural, testing, or debugging evidence."
-        : "No explicit architecture, validation, optimization, or testing details found.",
+      allMatchedDims.length > 0
+        ? `Averaged across ${n} entry/entries (${depthPoints}/${CRITERIA_WEIGHTS.exp_technical_depth}); dimensions: ${allMatchedDims.join(", ")}.`
+        : "No explicit architecture choices, trade-offs, reliability guards, or testing sentences found across entries.",
     explanation:
-      "Evaluates concrete design, security/error handling, performance debugging, or testing evidence without rewarding unsupported complexity claims.",
+      "Evaluates engineering trade-offs, security/error handling, performance debugging, or testing in real sentences.",
     recommendation:
-      depthStatus === STATUS.PASSED
+      depthPoints >= CRITERIA_WEIGHTS.exp_technical_depth * 0.85
         ? null
-        : "Add concrete engineering details such as schema/API design choices, error handling, optimizations, or automated testing.",
+        : "Include architectural trade-offs, edge cases, validation, or automated testing inside each project's bullets.",
   });
 
   return [scopeCheck, respCheck, methodsCheck, depthCheck];
@@ -329,5 +427,8 @@ const assessExperienceAndProjects = (parsedResume) => {
 
 module.exports = {
   assessExperienceAndProjects,
+  scoreSingleEntry,
+  analyzeSentenceTriad,
+  isKeywordSoupOrTagLine,
   deduplicateLines,
 };

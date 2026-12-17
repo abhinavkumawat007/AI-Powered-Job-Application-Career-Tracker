@@ -1,10 +1,10 @@
 /**
- * Centralized, versioned configuration for the ATS Compatibility Scoring Engine.
+ * Centralized, versioned configuration for the Parse Readiness Scoring Engine.
  * Measures resume parseability and structural compatibility only — not candidate
  * qualifications or content quality.
  */
 
-const ENGINE_VERSION = "ats-compatibility-v1.1.0";
+const ENGINE_VERSION = "ats-compatibility-v1.3.0";
 
 /**
  * Internal engineering coverage threshold (75%).
@@ -88,7 +88,7 @@ const CRITERIA_WEIGHTS = Object.freeze({
 });
 
 const METHODOLOGY_NOTE =
-  "CareerAI uses an internal, deterministic, explainable ATS Compatibility rubric focused on PDF text extractability and document structure. There is no universal commercial ATS score.";
+  "CareerAI uses an internal, deterministic, explainable Parse Readiness rubric focused on PDF text extractability and document structure. There is no universal commercial ATS score.";
 
 const COVERAGE_NOTE =
   "The 75% minimum assessment coverage threshold is an internal engineering safeguard (not an industry standard) combined with mandatory meaningful text extraction.";

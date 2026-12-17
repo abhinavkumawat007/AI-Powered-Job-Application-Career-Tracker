@@ -8,6 +8,9 @@ const {
   INTERNSHIP_OR_TRAINEE_REGEX,
   FREELANCE_OR_CONTRACT_REGEX,
   stripBulletPrefix,
+  isTechStackLine,
+  isRealContributionSentence,
+  entryHasRealContributionSentence,
 } = require("../resumeQuality/resumeContentParser");
 
 const MONTH_MAP = {
@@ -142,11 +145,13 @@ const parseEntryInterval = (text, now) => {
  * based on practical contributions (never bare job titles alone).
  */
 const isEntryRelevantToJd = (entry, parsedJd) => {
-  const bodyLines = (entry.bullets?.length > 0 ? entry.bullets : entry.lines.slice(1)).map(stripBulletPrefix);
+  if (!entryHasRealContributionSentence(entry)) return false;
+  const entryTitle = entry.title || "";
+  const bodyLines = (entry.lines || [])
+    .map(stripBulletPrefix)
+    .filter((l) => isRealContributionSentence(l, { entryTitle }));
   const bodyText = bodyLines.join("\n");
-  if (!bodyText || !GENERIC_CONTRIBUTION_REGEX.test(bodyText)) {
-    return false;
-  }
+  if (!bodyText) return false;
 
   const jdSkillKeys = new Set();
   for (const g of [...(parsedJd.requiredSkillGroups || []), ...(parsedJd.preferredSkillGroups || [])]) {
@@ -165,6 +170,31 @@ const isEntryRelevantToJd = (entry, parsedJd) => {
     jdSkillKeys.size === 0 && TECH_DOMAIN_CUE_REGEX.test(bodyText);
 
   return hasTechOverlap || hasCustomOverlap || hasRespOverlap || hasDomainOverlap;
+};
+
+/**
+ * Shared tech-stack overlap check (handles labeled and unlabeled stack lines),
+ * granting skill overlap ONLY when the project/entry also contains a real contribution sentence.
+ */
+const getEntryTechStackOverlap = (entry, parsedJd) => {
+  if (!entryHasRealContributionSentence(entry)) return false;
+  const entryTitle = entry.title || "";
+  const stackLines = (entry.lines || [])
+    .map(stripBulletPrefix)
+    .filter((l) => isTechStackLine(l, { entryTitle }));
+  if (stackLines.length === 0) return false;
+
+  const stackText = stackLines.join("\n");
+  const jdSkillKeys = new Set();
+  for (const g of [...(parsedJd.requiredSkillGroups || []), ...(parsedJd.preferredSkillGroups || [])]) {
+    for (const item of g.items) jdSkillKeys.add(item.key);
+  }
+  const stackSkills = extractSkills(stackText, { category: "technical" });
+  const hasCanonical = stackSkills.some((k) => jdSkillKeys.has(k));
+  const hasCustom = [...jdSkillKeys].some(
+    (k) => k.startsWith("custom:") && stackText.toLowerCase().includes(k.replace("custom:", ""))
+  );
+  return hasCanonical || hasCustom;
 };
 
 /**
@@ -245,15 +275,31 @@ const matchExperienceAndProjects = (parsedResume, parsedJd, { now = new Date() }
 
   // =========================================================================
   // 1. exp_relevance_alignment (15 pts)
-  // Exact target denominator = distinct JD target skills + JD responsibility activities
-  // evaluated strictly inside practical contribution lines (never generic titles or unrelated projects).
+  // Bullet lines with practical contributions earn full 1.0 credit per target;
+  // skills in a project/entry's "Tech Stack:" line earn partial 0.5 credit.
   // =========================================================================
-  const allPracticalContributionLines = [...experienceEntries, ...projectEntries]
-    .filter((entry) => isEntryRelevantToJd(entry, parsedJd))
-    .flatMap((entry) => (entry.bullets?.length > 0 ? entry.bullets : entry.lines.slice(1)).map(stripBulletPrefix))
-    .filter((line) => GENERIC_CONTRIBUTION_REGEX.test(line));
+  const relevantOrStackEntries = [...experienceEntries, ...projectEntries].filter(
+    (entry) => isEntryRelevantToJd(entry, parsedJd) || getEntryTechStackOverlap(entry, parsedJd)
+  );
+
+  const allPracticalContributionLines = relevantOrStackEntries.flatMap((entry) => {
+    const entryTitle = entry.title || "";
+    return (entry.lines || [])
+      .map(stripBulletPrefix)
+      .filter((line) => isRealContributionSentence(line, { entryTitle }));
+  });
+
+  const allEntryTechStackLines = relevantOrStackEntries
+    .filter((entry) => entryHasRealContributionSentence(entry))
+    .flatMap((entry) => {
+      const entryTitle = entry.title || "";
+      return (entry.lines || [])
+        .map(stripBulletPrefix)
+        .filter((line) => isTechStackLine(line, { entryTitle }));
+    });
 
   const practicalText = allPracticalContributionLines.join("\n");
+  const techStackText = allEntryTechStackLines.join("\n");
 
   // Evaluate non-contradictory requirement GROUPS (so unused alternatives never penalize denominator)
   const targetGroups = [
@@ -280,34 +326,50 @@ const matchExperienceAndProjects = (parsedResume, parsedJd, { now = new Date() }
     };
   } else {
     const practicalSkillsFound = extractSkills(practicalText);
+    const techStackSkillsFound = extractSkills(techStackText);
     let matchedTargets = 0;
+    let bulletFullCount = 0;
+    let techStackPartialCount = 0;
 
     for (const group of targetGroups) {
-      let groupMatches = 0;
-      for (const item of group.items) {
-        const hit =
+      const itemCredits = group.items.map((item) => {
+        const inBullet =
           item.type === "canonical"
             ? practicalSkillsFound.includes(item.key)
             : new RegExp(`\\b${item.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(practicalText);
-        if (hit) groupMatches += 1;
-      }
-      if (groupMatches >= Math.max(1, group.minRequired || 1)) {
-        matchedTargets += 1;
-      } else if (groupMatches > 0) {
-        matchedTargets += groupMatches / Math.max(1, group.minRequired || 1);
+        if (inBullet) return 1.0;
+
+        const inTechStack =
+          item.type === "canonical"
+            ? techStackSkillsFound.includes(item.key)
+            : new RegExp(`\\b${item.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(techStackText);
+        return inTechStack ? 0.5 : 0;
+      });
+
+      const minReq = Math.max(1, group.minRequired || 1);
+      const topCredits = [...itemCredits].sort((a, b) => b - a).slice(0, minReq);
+      const groupCredit = Math.min(1, topCredits.reduce((s, c) => s + c, 0) / minReq);
+
+      if (groupCredit > 0) {
+        matchedTargets += groupCredit;
+        if (groupCredit >= 1) bulletFullCount += 1;
+        else techStackPartialCount += 1;
       }
     }
     for (const resp of targetResponsibilities) {
-      if (resp.resumeRegex.test(practicalText)) matchedTargets += 1;
+      if (resp.resumeRegex.test(practicalText)) {
+        matchedTargets += 1;
+        bulletFullCount += 1;
+      }
     }
 
     const ratio = matchedTargets / totalAlignmentTargets;
     let earned = 0;
     let status = REQ_STATUS.MISSING;
-    if (allPracticalContributionLines.length === 0 || matchedTargets === 0) {
+    if ((allPracticalContributionLines.length === 0 && allEntryTechStackLines.length === 0) || matchedTargets === 0) {
       earned = 0;
       status = REQ_STATUS.MISSING;
-    } else if (ratio >= 0.6) {
+    } else if (ratio >= 0.6 && bulletFullCount > 0) {
       earned = 15;
       status = REQ_STATUS.MATCHED;
     } else if (ratio >= 0.25) {
@@ -328,7 +390,7 @@ const matchExperienceAndProjects = (parsedResume, parsedJd, { now = new Date() }
       earnedPoints: earned,
       normalizedScore: Math.round((earned / 15) * 100),
       status,
-      evidence: `${Math.round(matchedTargets * 100) / 100}/${totalAlignmentTargets} JD skill group/activity targets matched inside concrete work/project contribution bullets (${relevantEntryCount} relevant, ${unrelatedEntryCount} unrelated entry/entries).`,
+      evidence: `${Math.round(matchedTargets * 100) / 100}/${totalAlignmentTargets} JD skill group/activity targets matched (${bulletFullCount} bullet-backed full credit, ${techStackPartialCount} Tech Stack partial credit; ${relevantEntryCount} relevant, ${unrelatedEntryCount} unrelated entry/entries).`,
     };
   }
 

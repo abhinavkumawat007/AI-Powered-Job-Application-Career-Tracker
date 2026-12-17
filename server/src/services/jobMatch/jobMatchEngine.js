@@ -250,7 +250,8 @@ const evaluateJobMatch = (resumeInput, jobDescription, { now = new Date() } = {}
   const qualResult = matchQualifications(
     techResult.cleanedParsedResume,
     parsedJd,
-    expResult.durationSummary
+    expResult.durationSummary,
+    { now }
   );
 
   // 4. Role & responsibilities alignment (5)

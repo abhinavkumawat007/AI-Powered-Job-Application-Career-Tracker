@@ -13,6 +13,13 @@ const {
 const {
   evaluateATSCompatibility,
 } = require("../src/services/ats/atsCompatibilityEngine");
+const { evaluateDateSignals } = require("../src/services/ats/dateRecognitionService");
+const {
+  classifyCanonicalSkillEvidence,
+} = require("../src/services/resumeQuality/skillEvidenceAssessment");
+const {
+  parseResumeContent,
+} = require("../src/services/resumeQuality/resumeContentParser");
 const {
   evaluateResumeQuality,
 } = require("../src/services/resumeQuality/resumeQualityEngine");
@@ -486,4 +493,321 @@ Tracker App | 2025
   const missingTextRes = mockRes();
   await getResumeFeedback({ user: { _id: "u1" }, body: {} }, missingTextRes);
   assert.equal(missingTextRes.out.statusCode, 400);
+});
+
+
+// ============================================================================
+// 4. PER-ENTRY SCORING, KEYWORD SOUP ORDERING & TECH STACK PARTIAL CREDIT
+// ============================================================================
+test("Resume Quality: detailed real sentences (no numbers needed) > generic bullets > keyword soup, and per-entry averaging works", () => {
+  const detailedResume = `
+Ananya Sample | +91-9876543210 | ananya@example.com
+EDUCATION
+B.Tech Computer Science | Metro Institute | Expected May 2026
+TECHNICAL SKILLS
+Node.js, Express.js, MongoDB, Redis, React, Jest
+PROJECTS
+Workflow Portal | Jan 2026 - Present
+- Built REST APIs with Express.js and MongoDB schema indexing to prevent duplicate submissions without client locking.
+- Implemented unit tests using Jest and Redis retry fallback so failed notifications recover reliably.
+`;
+
+  const genericResume = `
+Ananya Sample | +91-9876543210 | ananya@example.com
+EDUCATION
+B.Tech Computer Science | Metro Institute | Expected May 2026
+TECHNICAL SKILLS
+Node.js, Express.js, MongoDB, Redis, React, Jest
+PROJECTS
+Workflow Portal | Jan 2026 - Present
+- Worked on various backend tasks for web development modules.
+- Responsible for projects and helped with coding features cleanly.
+`;
+
+  const keywordSoupResume = `
+Ananya Sample | +91-9876543210 | ananya@example.com
+EDUCATION
+B.Tech Computer Science | Metro Institute | Expected May 2026
+TECHNICAL SKILLS
+Node.js, Express.js, MongoDB, Redis, React, Jest
+PROJECTS
+Workflow Portal | Jan 2026 - Present
+- Node.js, Express.js, MongoDB, REST APIs, Redis, Jest, Docker, Kubernetes
+- Tech Stack: React, Redux, Tailwind CSS, Microservices, CI/CD
+`;
+
+  // Adding a second keyword-soup project pulls down the per-entry average vs 1 detailed project alone
+  const mixedMultiEntryResume = `
+Ananya Sample | +91-9876543210 | ananya@example.com
+EDUCATION
+B.Tech Computer Science | Metro Institute | Expected May 2026
+TECHNICAL SKILLS
+Node.js, Express.js, MongoDB, Redis, React, Jest
+PROJECTS
+Workflow Portal | Jan 2026 - Present
+- Built REST APIs with Express.js and MongoDB schema indexing to prevent duplicate submissions without client locking.
+- Implemented unit tests using Jest and Redis retry fallback so failed notifications recover reliably.
+Second Demo | 2025
+- React, Node.js, Express.js, MongoDB, Docker
+`;
+
+  const rqDetailed = evaluateResumeQuality({ status: "ok", readable: true, hasMeaningfulText: true, text: detailedResume, pages: [detailedResume], totalPages: 1 }, { now: FIXED_NOW });
+  const rqGeneric = evaluateResumeQuality({ status: "ok", readable: true, hasMeaningfulText: true, text: genericResume, pages: [genericResume], totalPages: 1 }, { now: FIXED_NOW });
+  const rqSoup = evaluateResumeQuality({ status: "ok", readable: true, hasMeaningfulText: true, text: keywordSoupResume, pages: [keywordSoupResume], totalPages: 1 }, { now: FIXED_NOW });
+  const rqMixed = evaluateResumeQuality({ status: "ok", readable: true, hasMeaningfulText: true, text: mixedMultiEntryResume, pages: [mixedMultiEntryResume], totalPages: 1 }, { now: FIXED_NOW });
+
+  const sumExpAndAch = (rq) =>
+    rq.breakdown.experience_projects.earnedPoints +
+    rq.breakdown.achievements_impact.earnedPoints;
+
+  assert.ok(
+    sumExpAndAch(rqDetailed) > sumExpAndAch(rqGeneric),
+    `Detailed bullets (${sumExpAndAch(rqDetailed)}) must strictly beat generic bullets (${sumExpAndAch(rqGeneric)})`
+  );
+  assert.ok(
+    sumExpAndAch(rqGeneric) >= sumExpAndAch(rqSoup),
+    `Generic prose (${sumExpAndAch(rqGeneric)}) >= pure keyword soup (${sumExpAndAch(rqSoup)})`
+  );
+  assert.ok(
+    sumExpAndAch(rqDetailed) > sumExpAndAch(rqSoup) + 20,
+    `Detailed real sentences (${sumExpAndAch(rqDetailed)}) must vastly beat keyword soup (${sumExpAndAch(rqSoup)}) without needing numbers`
+  );
+  assert.ok(
+    sumExpAndAch(rqDetailed) > sumExpAndAch(rqMixed),
+    `Averaging 1 detailed + 1 soup project (${sumExpAndAch(rqMixed)}) must score lower than 1 detailed project (${sumExpAndAch(rqDetailed)})`
+  );
+  assert.equal(
+    /without non-internship roles/i.test(rqDetailed.careerStage.reason || ""),
+    false,
+    "Career stage description must no longer say 'without non-internship roles'"
+  );
+});
+
+test("Job Match: gives partial credit for skills in project's Tech Stack line while full credit requires a bullet", () => {
+  const jd = `
+Required Skills:
+- Node.js
+- Docker
+`;
+
+  const techStackOnlyDocker = `
+Dev Sample | +91-9876543210 | dev@example.com
+EDUCATION
+Bachelor of Technology in Computer Science | Metro State College | May 2025
+PROJECTS
+App Portal | Jan 2025 - May 2025
+- Built REST APIs using Node.js and Express.js for order tracking workflows and customer updates.
+- Tech Stack: Node.js, Docker
+TECHNICAL SKILLS
+Node.js, Express.js, Docker
+`;
+
+  const bulletDocker = `
+Dev Sample | +91-9876543210 | dev@example.com
+EDUCATION
+Bachelor of Technology in Computer Science | Metro State College | May 2025
+PROJECTS
+App Portal | Jan 2025 - May 2025
+- Built REST APIs using Node.js and deployed containerized customer order tracking workflows with Docker.
+- Tech Stack: Node.js, Docker
+TECHNICAL SKILLS
+Node.js, Express.js, Docker
+`;
+
+  const noDockerAtAll = `
+Dev Sample | +91-9876543210 | dev@example.com
+EDUCATION
+Bachelor of Technology in Computer Science | Metro State College | May 2025
+PROJECTS
+App Portal | Jan 2025 - May 2025
+- Built REST APIs using Node.js and Express.js for order tracking workflows and customer updates.
+TECHNICAL SKILLS
+Node.js, Express.js
+`;
+
+  const mNone = evaluateJobMatch(noDockerAtAll, jd, { now: FIXED_NOW });
+  const mStack = evaluateJobMatch(techStackOnlyDocker, jd, { now: FIXED_NOW });
+  const mBullet = evaluateJobMatch(bulletDocker, jd, { now: FIXED_NOW });
+
+  const relPts = (m) => m.criteria.find((c) => c.id === "exp_relevance_alignment").earnedPoints;
+  assert.ok(relPts(mStack) > relPts(mNone), `Tech Stack Docker (${relPts(mStack)}) > no Docker (${relPts(mNone)})`);
+  assert.ok(relPts(mBullet) >= relPts(mStack), `Bullet Docker (${relPts(mBullet)}) >= Tech Stack Docker (${relPts(mStack)})`);
+  assert.match(
+    mStack.criteria.find((c) => c.id === "exp_relevance_alignment").evidence,
+    /Tech Stack partial credit/i
+  );
+});
+
+const makeTextExtraction = (text) => ({
+  status: "ok",
+  readable: true,
+  hasMeaningfulText: true,
+  text,
+  pages: [text],
+  totalPages: 1,
+});
+
+test("Future qualification dated after today is classified Expected (never Completed) in date recognition and Job Match eligibility", () => {
+  const FIXED_NOW = new Date("2026-12-17T11:30:00+05:30");
+
+  const futureGradResume = `
+Dev Student | +91-9876543210 | dev.student@example.com
+EDUCATION
+Metro Institute of Technology 2027
+B.Tech in Computer Science and Engineering
+CGPA 8.6/10
+PROJECTS
+Task Board | Jan 2026 - Present
+- Built a full-stack board with React and PostgreSQL for team sprint planning.
+SKILLS
+JavaScript, React, PostgreSQL
+`;
+
+  const parsed = parseResumeContent(makeTextExtraction(futureGradResume), { now: FIXED_NOW });
+  assert.ok(
+    parsed.dateSignals.expectedGraduationCount >= 1,
+    `Expected future qualification year 2027 (> 2026-12-17) to count as expected graduation, got ${parsed.dateSignals.expectedGraduationCount}`
+  );
+
+  const parseReadiness = evaluateATSCompatibility(makeTextExtraction(futureGradResume), { now: FIXED_NOW });
+  const dtValid = parseReadiness.checks.find((c) => c.id === "dt_valid_formats");
+  assert.ok(!/\b0 expected future\b/.test(dtValid.evidence), `Expected >=1 expected future in: ${dtValid.evidence}`);
+
+  const jdOpen = `
+Requirements:
+- B.Tech in Computer Science or related field, 2027 batch
+- JavaScript, React
+`;
+  const jmOpen = evaluateJobMatch(futureGradResume, jdOpen, { now: FIXED_NOW });
+  const eduCrit = jmOpen.criteria.find((c) => c.id === "edu_degree_pathway");
+  const eligEdu = jmOpen.eligibility.checks.find((c) => c.id === "elig_education");
+  assert.doesNotMatch(eduCrit.evidence, /^Completed\b/i, "Qualification dated after today must NEVER be labeled Completed");
+  assert.match(eduCrit.evidence, /expected\/in progress/i);
+  assert.match(eligEdu.label, /expected/i);
+
+  const jdCompletedOnly = `
+Requirements:
+- Completed Bachelor's degree in Computer Science required before joining
+- JavaScript, React
+`;
+  const jmStrict = evaluateJobMatch(futureGradResume, jdCompletedOnly, { now: FIXED_NOW });
+  assert.equal(jmStrict.eligibility.status, "Does not meet stated requirements");
+
+  // Past degree (2022) remains Completed
+  const completedResume = futureGradResume.replace("2027", "2022");
+  const jmPast = evaluateJobMatch(completedResume, jdOpen, { now: FIXED_NOW });
+  assert.match(jmPast.criteria.find((c) => c.id === "edu_degree_pathway").evidence, /\bCompleted\b/i);
+});
+
+test("Tech-stack lines (with or without Tech Stack label) earn skill credit only when project has a real contribution sentence", () => {
+  const FIXED_NOW = new Date("2026-12-17T11:30:00+05:30");
+
+  const stackWithoutContribution = `
+Alex Dev | +91-9876543210 | alex@example.com
+EDUCATION
+B.Tech Computer Science | Metro College | 2025
+PROJECTS
+Labeled Only App | 2025
+- Tech Stack: Docker, Redis
+Unlabeled Only App | 2025
+Metro College · TypeScript, PostgreSQL
+SKILLS
+JavaScript
+`;
+
+  const parsedNoContrib = parseResumeContent(makeTextExtraction(stackWithoutContribution), { now: FIXED_NOW });
+  const evNoContrib = classifyCanonicalSkillEvidence(parsedNoContrib);
+  const byKeyNo = Object.fromEntries(evNoContrib.skills.map((s) => [s.key, s.level]));
+  assert.equal(byKeyNo.docker, "unrelated_only", "Labeled stack line without real contribution sentence must earn 0 skill credit");
+  assert.equal(byKeyNo.redis, "unrelated_only");
+  assert.equal(byKeyNo.typescript, "unrelated_only", "Unlabeled stack line without real contribution sentence must earn 0 skill credit");
+  assert.equal(byKeyNo.postgresql, "unrelated_only");
+
+  const jd = `
+Required Skills:
+- JavaScript
+- Docker
+- TypeScript
+`;
+  const jmNoContrib = evaluateJobMatch(stackWithoutContribution, jd, { now: FIXED_NOW });
+  const reqByNo = Object.fromEntries(
+    jmNoContrib.requirementEvidence.map((r) => [r.items[0].key, r.scoreRatio])
+  );
+  assert.equal(reqByNo.docker, 0);
+  assert.equal(reqByNo.typescript, 0);
+  assert.equal(jmNoContrib.criteria.find((c) => c.id === "exp_relevance_alignment").earnedPoints, 0);
+
+  // Now add a real contribution sentence to both projects -> both labeled and unlabeled stack lines earn credit consistently
+  const stackWithContribution = `
+Alex Dev | +91-9876543210 | alex@example.com
+EDUCATION
+B.Tech Computer Science | Metro College | 2025
+PROJECTS
+Labeled With Contrib | 2025
+- Built order routing endpoints using JavaScript and validated request schemas.
+- Tech Stack: Docker, Redis
+Unlabeled With Contrib | 2025
+Metro College · TypeScript, PostgreSQL
+- Implemented user authentication flows using JavaScript for role-based access control.
+SKILLS
+JavaScript
+`;
+
+  const parsedWith = parseResumeContent(makeTextExtraction(stackWithContribution), { now: FIXED_NOW });
+  const evWith = classifyCanonicalSkillEvidence(parsedWith);
+  const byKeyWith = Object.fromEntries(evWith.skills.map((s) => [s.key, s.level]));
+  assert.equal(byKeyWith.docker, "project_associated");
+  assert.equal(byKeyWith.typescript, "project_associated");
+
+  const jmWithContrib = evaluateJobMatch(stackWithContribution, jd, { now: FIXED_NOW });
+  const reqByWith = Object.fromEntries(
+    jmWithContrib.requirementEvidence.map((r) => [r.items[0].key, r.scoreRatio])
+  );
+  assert.equal(reqByWith.docker, 0.7);
+  assert.equal(reqByWith.typescript, 0.7);
+  assert.match(
+    jmWithContrib.criteria.find((c) => c.id === "exp_relevance_alignment").evidence,
+    /Tech Stack partial credit/i
+  );
+});
+
+test("Achievements impact consistency: concrete deliverables earn depth points while generic 'Tested the application and fixed bugs' earns 0", () => {
+  const FIXED_NOW = new Date("2026-12-17T11:30:00+05:30");
+
+  const genericOnly = `
+Alex Dev | +91-9876543210 | alex@example.com
+EDUCATION
+B.Tech Computer Science | Metro College | 2025
+PROJECTS
+Task App | 2025
+- Developed the frontend interface for users.
+- Tested the application and fixed bugs.
+SKILLS
+JavaScript
+`;
+
+  const concreteDeliverables = `
+Alex Dev | +91-9876543210 | alex@example.com
+EDUCATION
+B.Tech Computer Science | Metro College | 2025
+PROJECTS
+Task App | 2025
+- Implemented PostgreSQL backend with row-level security, real-time task sync, and email verification authentication.
+- Trained and validated regression models using Scikit-Learn for schedule risk scoring.
+SKILLS
+PostgreSQL, Scikit-learn
+`;
+
+  const rqGeneric = evaluateResumeQuality(makeTextExtraction(genericOnly), { now: FIXED_NOW });
+  const rqConcrete = evaluateResumeQuality(makeTextExtraction(concreteDeliverables), { now: FIXED_NOW });
+
+  const depthGeneric = rqGeneric.checks.find((c) => c.id === "ach_impact_evidence_depth");
+  const outGeneric = rqGeneric.checks.find((c) => c.id === "ach_concrete_outcomes");
+  const depthConcrete = rqConcrete.checks.find((c) => c.id === "ach_impact_evidence_depth");
+  const outConcrete = rqConcrete.checks.find((c) => c.id === "ach_concrete_outcomes");
+
+  assert.equal(depthGeneric.earnedPoints, 0, "Generic 'Tested the application and fixed bugs' must earn 0 impact depth");
+  assert.equal(outGeneric.earnedPoints, 0, "Generic vague fix/test line must earn 0 concrete outcomes");
+  assert.ok(depthConcrete.earnedPoints > 0, `Concrete deliverables with methods must earn >0 impact depth, got ${depthConcrete.earnedPoints}`);
+  assert.ok(outConcrete.earnedPoints > outGeneric.earnedPoints);
 });

@@ -1,6 +1,13 @@
-const { extractSkills, SKILLS } = require("./skillUtils");
+const { extractSkills, displaySkills, SKILLS } = require("./skillUtils");
 const { extractContactSignals } = require("../services/ats/contactExtractorService");
 const { parseResumeSections } = require("../services/ats/sectionParserService");
+const {
+  parseResumeContent,
+  stripBulletPrefix,
+} = require("../services/resumeQuality/resumeContentParser");
+const {
+  classifyCanonicalSkillEvidence,
+} = require("../services/resumeQuality/skillEvidenceAssessment");
 const {
   extractMeaningfulMetricClaim,
   mergeWrappedLines,
@@ -149,6 +156,213 @@ const CONDITIONAL_LINK_PHRASE_REGEX =
 const SUBJECTIVE_CGPA_REGEX =
   /\b(?:low|weak|poor|mediocre|underwhelming|concerning|below[- ]average)\s+(?:cgpa|gpa|sgpa|grades?|academic\s+score)\b|\b(?:cgpa|gpa|sgpa)\s+(?:of\s+\d+(?:\.\d+)?\s+)?(?:is\s+)?(?:too\s+low|weak|below[- ]average|concerning)\b/i;
 
+const LEARNING_ONLY_CLAUSE_REGEX =
+  /\b(?:still\s+learning|currently\s+learning|planning\s+to\s+learn|interested\s+in\s+learn(?:ing)?|want\s+to\s+learn|eager\s+to\s+learn|looking\s+(?:forward\s+)?to\s+learn(?:ing)?|hoping\s+to\s+learn|to\s+be\s+learned)\b/i;
+
+const PROVEN_SKILL_CLAIM_REGEX =
+  /\b(?:proficient(?:\s+(?:in|with|at))?|proficiency\s+(?:in|with)|demonstrat(?:es?|ed|ing)(?:\s+(?:strong|solid|practical|deep|hands-on|\d+\s+recognized|proficiency\s+in))?|proven(?:\s+expertise|\s+experience|\s+proficiency|\s+skills?)?(?:\s+(?:in|with))?|strong\s+(?:proficiency|command|mastery)\s+(?:in|with)|mastery\s+of|well[- ]versed\s+in)\b/i;
+
+const FRESHER_MISSING_WORK_WEAKNESS_REGEX =
+  /\b(?:no|lack(?:s|ing)?|missing|absence\s+of|without(?:\s+any)?|limited|little)\s+(?:formal\s+|prior\s+|relevant\s+|full[- ]time\s+|professional\s+|industry\s+|work\s+|practical\s+)?(?:work\s+experience|employment(?:\s+history)?|industry\s+experience|professional\s+experience|internships?|job\s+experience|experience\s+section)\b|\b(?:does\s+not\s+have|has\s+no|omits?|missing)\s+(?:an?\s+)?(?:work\s+)?experience\s+section\b|\blacks?\s+real[- ]world\s+(?:work|industry)\s+experience\b/i;
+
+const FRESHER_INTERNSHIP_SUGGESTION_REGEX =
+  /\b(?:add|include|create|insert|consider\s+adding|build|highlight|pursue|obtain|get|gain|seek)\s+(?:an?\s+)?(?:[a-z,-]+\s+){0,4}(?:internship(?:\s+section|s)?|work\s+experience(?:\s+section)?|experience\s+section|employment(?:\s+history)?|industrial\s+training)\b|\b(?:internship|experience)\s+section\b/i;
+
+const UNBUILT_OR_UNMEASURED_SUGGESTION_REGEX =
+  /\b(?:build|create|develop|launch|deploy|implement|integrate|containerize|write)\s+(?:a\s+new|an?\s+additional|another|more|new)\s+(?:[a-z0-9+.#-]+\s+){0,3}(?:projects?|features?|apps?|applications?|services?|apis?|tests?|test\s+suites?|pipelines?|deployments?|dashboards?|modules?)\b|\b(?:add|build|implement|write|deploy|containerize|set\s+up|configure|integrate)\s+(?:new\s+|unbuilt\s+|missing\s+)?(?:features?|modules?|endpoints?|ci\/cd(?:\s+pipelines?)?|docker(?:\s+containers?)?|kubernetes|unit\s+tests?|integration\s+tests?|automated\s+tests?|caching|auth(?:entication)?|monitoring|logging)\s+(?:to\s+(?:your\s+)?(?:existing\s+)?(?:projects?|app|apps|repo|repository)|if\s+not\s+already\s+built|to\s+demonstrate)\b|\b(?:claim|invent|fabricate|estimate|approximate|assume|make\s+up)\b.*\b(?:metrics?|numbers?|percentages?|results?|outcomes?|latency|uptime|speedup|features?)\b|\b(?:unbuilt\s+features?|unmeasured\s+(?:results?|metrics?|numbers?|outcomes?)|hypothetical\s+(?:metrics?|results?))\b|\bclaim\s+(?:to\s+have\s+|that\s+you\s+)?(?:built|implemented|achieved|reduced|improved)\b/i;
+
+/**
+ * Classifies candidate skills using the deterministic 6-tier evidence hierarchy
+ * so AI prompts, post-AI enforcement, and fallback feedback never call listed-only
+ * or still-learning skills "proficient" or "demonstrated".
+ */
+const classifyResumeSkillEvidenceBuckets = (sourceResumeText) => {
+  const text = String(sourceResumeText || "");
+  const parsedResume = parseResumeContent({
+    status: "ok",
+    readable: true,
+    hasMeaningfulText: Boolean(text.trim()),
+    text,
+    pages: text ? [text] : [],
+    totalPages: text ? 1 : 0,
+  });
+  const canonical = classifyCanonicalSkillEvidence(parsedResume);
+
+  const demonstratedKeys = new Set();
+  const listOnlyKeys = new Set();
+  const learningOrMentionOnlyKeys = new Set();
+
+  // Detect any skill explicitly annotated as still being learned on a line
+  const explicitLearningKeys = new Set();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const clean = stripBulletPrefix(rawLine).trim();
+    if (!clean) continue;
+    if (LEARNING_ONLY_CLAUSE_REGEX.test(clean)) {
+      for (const k of extractSkills(clean, { category: "technical" })) {
+        explicitLearningKeys.add(k);
+      }
+    }
+  }
+
+  for (const entry of canonical.skills) {
+    if (
+      entry.level === "detailed_implementation" ||
+      entry.level === "clear_contribution" ||
+      entry.level === "project_associated"
+    ) {
+      demonstratedKeys.add(entry.key);
+    } else if (entry.level === "list_only" && !explicitLearningKeys.has(entry.key)) {
+      listOnlyKeys.add(entry.key);
+    } else {
+      learningOrMentionOnlyKeys.add(entry.key);
+    }
+  }
+
+  return {
+    parsedResume,
+    demonstratedKeys,
+    listOnlyKeys,
+    learningOrMentionOnlyKeys,
+    demonstratedNames: displaySkills([...demonstratedKeys]),
+    listOnlyNames: displaySkills([...listOnlyKeys]),
+    learningNames: displaySkills([...learningOrMentionOnlyKeys]),
+  };
+};
+
+const COMPLEMENTARY_POOLS = {
+  ml_data: ["fastapi", "docker", "postgresql", "pytest", "sql", "pytorch", "tensorflow", "ciCd"],
+  frontend: ["typescript", "jest", "nextjs", "nodejs", "docker", "restApis", "ciCd"],
+  backend_node: ["typescript", "docker", "postgresql", "redis", "jest", "ciCd", "aws"],
+  backend_python: ["docker", "postgresql", "pytest", "redis", "ciCd", "typescript", "aws"],
+  backend_java: ["docker", "postgresql", "restApis", "ciCd", "redis", "aws"],
+  general: ["docker", "postgresql", "typescript", "restApis", "git", "ciCd"],
+};
+
+const detectRelevantDomainPools = ({ sourceKeys, resumeText, targetRole = "" }) => {
+  const combined = `${targetRole || ""}\n${resumeText || ""}`.toLowerCase();
+  const pools = [];
+
+  if (
+    /\b(?:machine\s+learning|ml\b|data\s+scien|ai\s+engineer|nlp|deep\s+learning)\b/i.test(
+      targetRole || ""
+    ) ||
+    sourceKeys.has("machineLearning") ||
+    sourceKeys.has("scikitLearn") ||
+    sourceKeys.has("tensorflow") ||
+    sourceKeys.has("pytorch") ||
+    sourceKeys.has("nlp")
+  ) {
+    pools.push("ml_data");
+  }
+
+  if (
+    /\b(?:backend|server|api)\b/i.test(targetRole || "") ||
+    sourceKeys.has("nodejs") ||
+    sourceKeys.has("express") ||
+    sourceKeys.has("mongodb")
+  ) {
+    pools.push("backend_node");
+  }
+
+  if (
+    sourceKeys.has("fastapi") ||
+    sourceKeys.has("django") ||
+    sourceKeys.has("flask") ||
+    (sourceKeys.has("python") && !pools.includes("ml_data"))
+  ) {
+    pools.push("backend_python");
+  }
+
+  if (
+    /\b(?:frontend|ui|react|web\s+dev)\b/i.test(targetRole || "") ||
+    sourceKeys.has("react") ||
+    sourceKeys.has("angular") ||
+    sourceKeys.has("vue") ||
+    sourceKeys.has("nextjs")
+  ) {
+    pools.push("frontend");
+  }
+
+  if (sourceKeys.has("springBoot") || (sourceKeys.has("java") && /\bspring\b/i.test(combined))) {
+    pools.push("backend_java");
+  }
+
+  pools.push("general");
+  return [...new Set(pools)];
+};
+
+/**
+ * Selects up to 3 complementary technical skills relevant to the candidate's projects
+ * and target role, never returning skills already detected on the resume.
+ */
+const selectComplementarySkillsForResume = ({
+  resumeText = "",
+  targetRole = "",
+  skillEvidence = null,
+} = {}) => {
+  const ev = skillEvidence || classifyResumeSkillEvidenceBuckets(resumeText);
+  const allResumeKeys = new Set([
+    ...ev.demonstratedKeys,
+    ...ev.listOnlyKeys,
+    ...ev.learningOrMentionOnlyKeys,
+    ...extractSkills(resumeText, { category: "technical" }),
+  ]);
+
+  const domains = detectRelevantDomainPools({
+    sourceKeys: allResumeKeys,
+    resumeText,
+    targetRole,
+  });
+
+  const selectedKeys = [];
+  for (const dom of domains) {
+    for (const candidateKey of COMPLEMENTARY_POOLS[dom] || []) {
+      if (!allResumeKeys.has(candidateKey) && !selectedKeys.includes(candidateKey)) {
+        selectedKeys.push(candidateKey);
+        if (selectedKeys.length >= 3) {
+          return displaySkills(selectedKeys);
+        }
+      }
+    }
+  }
+  return displaySkills(selectedKeys.slice(0, 3));
+};
+
+const rewriteUnprovenSkillClaim = (text, evidenceBuckets, warnings = []) => {
+  const str = String(text || "");
+  if (!PROVEN_SKILL_CLAIM_REGEX.test(str)) return { text: str, changed: false, shouldDrop: false };
+
+  const mentionedKeys = extractSkills(str, { category: "technical" });
+  const unprovenKeys = mentionedKeys.filter((k) => !evidenceBuckets.demonstratedKeys.has(k));
+  const hasLearningSkill = mentionedKeys.some((k) => evidenceBuckets.learningOrMentionOnlyKeys.has(k));
+  const isGenericCountClaim =
+    mentionedKeys.length === 0 &&
+    (evidenceBuckets.demonstratedKeys.size === 0 ||
+      /\b(?:all|listed|\d+\s+recognized)\s+(?:technical\s+)?skills\b/i.test(str));
+
+  if (unprovenKeys.length === 0 && !isGenericCountClaim) {
+    return { text: str, changed: false, shouldDrop: false };
+  }
+
+  warnings.push(
+    "Adjusted AI skill-proficiency phrasing so listed-only or still-learning skills are not called proficient or demonstrated."
+  );
+
+  // If a strength/bullet is solely praising learning or unsubstantiated skills, dropping it is cleaner
+  const hasDemonstratedInText = mentionedKeys.some((k) => evidenceBuckets.demonstratedKeys.has(k));
+  if (hasLearningSkill && !hasDemonstratedInText) {
+    return { text: "", changed: true, shouldDrop: true };
+  }
+
+  let rewritten = str;
+  if (hasLearningSkill) {
+    rewritten = rewritten.replace(PROVEN_SKILL_CLAIM_REGEX, "mentions ongoing learning in");
+  } else {
+    rewritten = rewritten.replace(PROVEN_SKILL_CLAIM_REGEX, "lists");
+  }
+  return { text: rewritten, changed: true, shouldDrop: false };
+};
+
 const extractDeterministicEvidenceSignals = (sourceResumeText, verifiedEvidence = null) => {
   const text = String(sourceResumeText || "");
   const sections = parseResumeSections(text);
@@ -262,20 +476,33 @@ const filterResumeFeedbackContradictions = (items = [], signals, warnings = []) 
 
 /**
  * Grounds Resume Analyzer AI feedback against the supplied resume text
- * plus deterministic post-generation contradiction checks.
+ * plus deterministic post-generation checks:
+ * 1. Never call listed-only or still-learning skills "proficient" or "demonstrated".
+ * 2. For freshers, never list missing work experience as a weakness or suggest an internship section.
+ * 3. Writing suggestions only refine how existing work is described (never unbuilt features/unmeasured results).
+ * 4. Cap complementary missingSkills to at most 3 relevant skills.
  */
 const groundResumeFeedback = (
   rawFeedback,
   sourceResumeText,
-  verifiedEvidence = null
+  verifiedEvidence = null,
+  options = {}
 ) => {
   const sourceNumbers = extractSourceNumbers(sourceResumeText);
   const sourceSkills = extractSkills(sourceResumeText);
   const sourceTechSkills = extractSkills(sourceResumeText, { category: "technical" });
+  const evidenceBuckets =
+    options.skillEvidence || classifyResumeSkillEvidenceBuckets(sourceResumeText);
   const signals = extractDeterministicEvidenceSignals(
     sourceResumeText,
     verifiedEvidence
   );
+  const profileTrack = options.profileTrack || verifiedEvidence?.profileTrack || null;
+  const isFresher =
+    profileTrack === "fresher" ||
+    (profileTrack !== "experienced" &&
+      evidenceBuckets.parsedResume?.careerStage?.stage === "early_career");
+  const targetRole = String(options.targetRole || "").trim();
   const warnings = [];
 
   if (containsInjectionCompliance(rawFeedback?.summary)) {
@@ -294,43 +521,147 @@ const groundResumeFeedback = (
       "some candidate-reported metrics (with room to expand quantification where verified)"
     );
   }
+  if (isFresher) {
+    const keptSummarySentences = summary
+      .split(/(?<=[.!?])\s+/)
+      .filter((s) => {
+        if (
+          FRESHER_MISSING_WORK_WEAKNESS_REGEX.test(s) ||
+          FRESHER_INTERNSHIP_SUGGESTION_REGEX.test(s)
+        ) {
+          warnings.push("Removed fresher work-experience/internship penalty from AI summary.");
+          return false;
+        }
+        return true;
+      });
+    summary = keptSummarySentences.join(" ").trim();
+  }
+  // Enforce Rule 1 sentence-by-sentence in summary
+  if (summary && PROVEN_SKILL_CLAIM_REGEX.test(summary)) {
+    summary = summary
+      .split(/(?<=[.!?])\s+/)
+      .map((sent) => {
+        const res = rewriteUnprovenSkillClaim(sent, evidenceBuckets, warnings);
+        if (res.shouldDrop) return "";
+        return res.text;
+      })
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+  }
 
-  // Strengths must reflect only skills/claims grounded in the resume
+  // Strengths must reflect only practically evidenced skills/claims (Rule 1 enforced)
   const strengths = (Array.isArray(rawFeedback?.strengths) ? rawFeedback.strengths : [])
     .filter((item) => !containsInjectionCompliance(item))
-    .filter((item) => {
+    .map((item) => {
       const fabricated = findUnsupportedSkills(item, sourceTechSkills);
       if (fabricated.length > 0) {
         warnings.push(
           `Removed strength referencing unverified skill(s): ${fabricated.join(", ")}`
         );
-        return false;
+        return null;
       }
-      return true;
+      const res = rewriteUnprovenSkillClaim(item, evidenceBuckets, warnings);
+      if (res.shouldDrop) return null;
+      // Do not keep a "strength" that merely became "lists X" when it originally overclaimed a list-only skill
+      if (res.changed && !extractSkills(item, { category: "technical" }).some((k) => evidenceBuckets.demonstratedKeys.has(k))) {
+        return null;
+      }
+      return res.text;
     })
+    .filter(Boolean)
     .map((item) => sanitizeUnsupportedMetrics(item, sourceNumbers, warnings));
 
   const weaknesses = filterResumeFeedbackContradictions(
     (Array.isArray(rawFeedback?.weaknesses) ? rawFeedback.weaknesses : [])
-      .filter((item) => !containsInjectionCompliance(item)),
+      .filter((item) => !containsInjectionCompliance(item))
+      .filter((item) => {
+        if (isFresher && FRESHER_MISSING_WORK_WEAKNESS_REGEX.test(item)) {
+          warnings.push(
+            "Filtered missing-work-experience weakness for early-career/fresher profile."
+          );
+          return false;
+        }
+        return true;
+      }),
     signals,
     warnings
-  ).map((item) => sanitizeUnsupportedMetrics(item, sourceNumbers, warnings));
+  )
+    .map((item) => rewriteUnprovenSkillClaim(item, evidenceBuckets, warnings).text || item)
+    .map((item) => sanitizeUnsupportedMetrics(item, sourceNumbers, warnings));
 
   const suggestions = filterResumeFeedbackContradictions(
     (Array.isArray(rawFeedback?.suggestions) ? rawFeedback.suggestions : [])
-      .filter((item) => !containsInjectionCompliance(item)),
+      .filter((item) => !containsInjectionCompliance(item))
+      .filter((item) => {
+        if (isFresher && FRESHER_INTERNSHIP_SUGGESTION_REGEX.test(item)) {
+          warnings.push(
+            "Filtered suggestion to add an internship/experience section for early-career/fresher profile."
+          );
+          return false;
+        }
+        if (UNBUILT_OR_UNMEASURED_SUGGESTION_REGEX.test(item)) {
+          warnings.push(
+            "Filtered suggestion proposing unbuilt features or unmeasured metrics."
+          );
+          return false;
+        }
+        return true;
+      }),
     signals,
     warnings
-  ).map((item) => sanitizeUnsupportedMetrics(item, sourceNumbers, warnings));
+  )
+    .map((item) => {
+      const res = rewriteUnprovenSkillClaim(item, evidenceBuckets, warnings);
+      return res.shouldDrop ? "" : res.text;
+    })
+    .filter(Boolean)
+    .map((item) => sanitizeUnsupportedMetrics(item, sourceNumbers, warnings));
 
-  // Missing skills must NOT list skills already detected in the resume
-  const missingSkills = (
-    Array.isArray(rawFeedback?.missingSkills) ? rawFeedback.missingSkills : []
-  ).filter((skillName) => {
-    const keys = extractSkills(skillName);
-    return !keys.some((k) => sourceSkills.includes(k));
+  // Missing skills: exclude skills already in resume, deduplicate canonical aliases,
+  // prioritize project/target-role relevance, and cap strictly at 3 (Rule 4).
+  const allResumeKeys = new Set(sourceSkills);
+  const relevantPool = new Set(
+    selectComplementarySkillsForResume({
+      resumeText: sourceResumeText,
+      targetRole,
+      skillEvidence: evidenceBuckets,
+    }).flatMap((s) => extractSkills(s, { category: "technical" }))
+  );
+  const domainPools = detectRelevantDomainPools({
+    sourceKeys: allResumeKeys,
+    resumeText: sourceResumeText,
+    targetRole,
   });
+  const allowedDomainKeys = new Set(
+    domainPools.flatMap((d) => COMPLEMENTARY_POOLS[d] || [])
+  );
+
+  const seenMissingKeys = new Set();
+  const candidates = [];
+  for (const rawSkill of Array.isArray(rawFeedback?.missingSkills)
+    ? rawFeedback.missingSkills
+    : []) {
+    const cleanSkill = String(rawSkill || "").trim();
+    if (!cleanSkill) continue;
+    const keys = extractSkills(cleanSkill, { category: "technical" });
+    if (keys.some((k) => allResumeKeys.has(k))) continue;
+    if (keys.length > 0 && keys.every((k) => seenMissingKeys.has(k))) continue;
+    for (const k of keys) seenMissingKeys.add(k);
+
+    const priority =
+      keys.some((k) => relevantPool.has(k))
+        ? 2
+        : keys.some((k) => allowedDomainKeys.has(k))
+        ? 1
+        : 0;
+    candidates.push({ name: cleanSkill, priority });
+  }
+
+  const missingSkills = candidates
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, 3)
+    .map((c) => c.name);
 
   return {
     summary,
@@ -481,6 +812,8 @@ module.exports = {
   extractSourceNumbers,
   sanitizeUnsupportedMetrics,
   findUnsupportedSkills,
+  classifyResumeSkillEvidenceBuckets,
+  selectComplementarySkillsForResume,
   groundResumeFeedback,
   groundResumeImprovement,
   groundJobMatchFeedback,

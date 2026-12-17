@@ -1,5 +1,25 @@
 import { Info, ShieldAlert } from "lucide-react";
 import StatusBadge from "./StatusBadge";
+import { getCriterionLabel } from "../../lib/assessmentAdapters";
+
+function formatUnverifiedEntry(item) {
+  if (typeof item === "string") {
+    const colonIdx = item.indexOf(":");
+    if (colonIdx > 0 && colonIdx < 40) {
+      const prefix = item.slice(0, colonIdx).trim();
+      const rest = item.slice(colonIdx + 1).trim();
+      if (/^[a-z0-9_]+$/.test(prefix)) {
+        return `${getCriterionLabel(prefix)}: ${rest}`;
+      }
+    }
+    return item;
+  }
+  if (item && typeof item === "object") {
+    const label = item.id ? getCriterionLabel(item.id, item.label || item.id) : item.label || "Check";
+    return item.reason ? `${label}: ${item.reason}` : label;
+  }
+  return "";
+}
 
 function AssessmentScoreCard({
   title,
@@ -14,6 +34,7 @@ function AssessmentScoreCard({
   rawCoverage,
   minCoverageThreshold = 75,
   totals,
+  unverifiedItems = [],
   methodologyNote,
   emptyReason,
   icon: Icon,
@@ -35,6 +56,10 @@ function AssessmentScoreCard({
   const applicable = totals?.applicableWeight ?? totals?.totalApplicableWeight ?? 0;
   const unverifiedWeight =
     totals?.unverifiedWeight ?? Math.max(0, Math.round((applicable - assessable) * 100) / 100);
+  const normalizedUnverified = Array.isArray(unverifiedItems)
+    ? unverifiedItems.map(formatUnverifiedEntry).filter(Boolean)
+    : [];
+  const hasUnverifiedChecks = unverifiedWeight > 0 || normalizedUnverified.length > 0;
 
   return (
     <section className="flex min-w-0 flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
@@ -62,7 +87,9 @@ function AssessmentScoreCard({
           <StatusBadge
             status={
               assessmentStatus === "completed"
-                ? "Completed"
+                ? hasUnverifiedChecks
+                  ? "Partially assessed"
+                  : "Completed"
                 : assessmentStatus === "unreadable"
                   ? "Unreadable"
                   : "Insufficient evidence"
@@ -135,12 +162,6 @@ function AssessmentScoreCard({
                   <dt>Unverified weight:</dt>
                   <dd className="font-semibold text-[var(--info)]">
                     {unverifiedWeight} pts
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt>Assessed-check perf.:</dt>
-                  <dd className="font-semibold text-[var(--text-primary)]">
-                    {scoreRange.assessedPerformance}%
                   </dd>
                 </div>
               </dl>
@@ -232,6 +253,22 @@ function AssessmentScoreCard({
           {headerSlot}
         </div>
       </div>
+
+      {/* Unverified Checks List (visible whenever checks are unverified) */}
+      {normalizedUnverified.length > 0 && (
+        <div className="mt-4 rounded-xl border border-blue-500/20 bg-[var(--info-soft)]/40 px-3.5 py-2.5 text-xs">
+          <p className="font-semibold text-[var(--text-primary)]">
+            Unverified Checks ({normalizedUnverified.length})
+          </p>
+          <ul className="mt-1 space-y-1 text-[var(--text-secondary)]">
+            {normalizedUnverified.map((line, idx) => (
+              <li key={idx} className="break-words leading-5">
+                • {line}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Methodology Disclosure */}
       {methodologyNote && (

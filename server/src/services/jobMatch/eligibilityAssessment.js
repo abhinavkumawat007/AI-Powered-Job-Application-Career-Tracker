@@ -68,9 +68,10 @@ const assessMandatoryEligibility = ({
         detail: degCrit.evidence,
       });
     } else if (degCrit.status === REQ_STATUS.MATCHED || degCrit.status === REQ_STATUS.PARTIALLY_SUPPORTED) {
+      const isExpected = Boolean(qualificationResult.candidateEdu?.isExpectedFuture);
       checks.push({
         id: "elig_education",
-        label: `Required ${degReq.level} qualification`,
+        label: `Required ${degReq.level} qualification${isExpected ? " (expected)" : ""}`,
         status: "met",
         detail: degCrit.evidence,
       });

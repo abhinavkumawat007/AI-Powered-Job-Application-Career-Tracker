@@ -89,17 +89,16 @@ test("Normalizers handle null scores, malformed objects, missing optional fields
   assert.equal(zeroMatch.requirementEvidence[0].items[0].snippet, "Not found in resume evidence");
 });
 
-test("Legacy-only response sets isLegacyOnly without fabricating new scores or mutating legacy atsScore semantics", () => {
+test("Missing v1 assessments mark isUnavailable and extract canonical skills + profileTrack cleanly", () => {
   const legacyResume = normalizeResumeAnalysisResponse({
-    atsScore: 72,
-    scoreType: "ATS Readiness Score",
+    profileTrack: "fresher",
     skills: ["React", { name: "Node.js" }],
   });
 
-  assert.equal(legacyResume.isLegacyOnly, true);
+  assert.equal(legacyResume.isUnavailable, true);
   assert.equal(legacyResume.atsCompatibility, null);
   assert.equal(legacyResume.resumeQuality, null);
-  assert.equal(legacyResume.legacyAtsScore, 72);
+  assert.equal(legacyResume.profileTrack, "fresher");
   assert.deepEqual(legacyResume.skills, ["React", "Node.js"]);
 
   const legacyJob = normalizeJobMatchResponse({ matchScore: 64 });
@@ -159,18 +158,16 @@ test("Phase 1.2.8: maps human-readable criterion labels, priority improvements &
       atsCompatibility: { score: 98 },
       resumeQuality: { score: 90 },
     },
-    legacyScore: 76,
   });
   assert.equal(v1Dash.mode, "v1");
   assert.equal(v1Dash.atsScore, 98);
   assert.equal(v1Dash.qualityScore, 90);
+  assert.equal(v1Dash.hasLegacyUnrangedV1, true);
 
-  const legacyDash = getDashboardScoreDisplay({ summary: null, legacyScore: 76 });
-  assert.equal(legacyDash.mode, "legacy");
-  assert.equal(legacyDash.legacyScore, 76);
-
-  const emptyDash = getDashboardScoreDisplay({ summary: null, legacyScore: 0 });
+  const emptyDash = getDashboardScoreDisplay({ summary: null });
   assert.equal(emptyDash.mode, "empty");
+  assert.equal(emptyDash.atsScore, null);
+  assert.equal(emptyDash.qualityScore, null);
 });
 
 test("Phase 1.2.8A: normalizes exact vs non-exact score ranges across all assessments and prevents silent conversion of legacy scores", () => {

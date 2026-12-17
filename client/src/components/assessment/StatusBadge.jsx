@@ -71,6 +71,9 @@ const STATUS_STYLES = {
 
 function resolveVariant(rawStatus) {
   const normalized = String(rawStatus || "").trim().toLowerCase();
+  if (normalized === "partially assessed") {
+    return { ...STATUS_STYLES.unverified, label: "Partially assessed" };
+  }
   if (normalized === "completed") {
     return { ...STATUS_STYLES.passed, label: "Assessment Complete" };
   }

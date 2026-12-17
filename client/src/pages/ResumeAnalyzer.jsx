@@ -6,7 +6,6 @@ import {
   Check,
   Copy,
   FileCheck2,
-  Info,
   Lightbulb,
   ShieldCheck,
   Sparkles,
@@ -33,16 +32,6 @@ const CAREER_STAGE_LABELS = {
   experienced: "Experienced Track",
   uncertain: "Uncertain Career Stage (Neutral Rubric)",
 };
-
-const LEGACY_BREAKDOWN_LABELS = [
-  { key: "contactInformation", label: "Contact Information", max: 10 },
-  { key: "resumeSections", label: "Resume Sections", max: 15 },
-  { key: "technicalSkills", label: "Technical Skills", max: 20 },
-  { key: "projects", label: "Projects", max: 15 },
-  { key: "experience", label: "Experience & Readiness", max: 15 },
-  { key: "education", label: "Education", max: 10 },
-  { key: "atsFormatting", label: "PDF Structure", max: 15 },
-];
 
 function ResumeAnalyzer() {
   const navigate = useNavigate();
@@ -103,10 +92,8 @@ function ResumeAnalyzer() {
         "/api/resume/feedback",
         {
           resumeText: detData.resumeContext,
-          atsScore: detData.legacyAtsScore ?? 0,
-          atsBreakdown: detData.legacyAtsBreakdown || {},
           skills: detData.skills,
-          profileTrack: detData.legacyProfileTrack,
+          profileTrack: detData.profileTrack,
           structuredFactsToken: detData.structuredFactsToken || null,
         },
         { signal }
@@ -196,17 +183,7 @@ function ResumeAnalyzer() {
         feedback: null,
       });
 
-      // Preserve existing Dashboard legacy key cleanly without replacing with new engines
       const storedUser = getStoredUser() || {};
-      if (typeof normalizedDet.legacyAtsScore === "number") {
-        const resumeScoreKey = storedUser.id
-          ? `resumeScore_${storedUser.id}`
-          : "resumeScore";
-        localStorage.setItem(
-          resumeScoreKey,
-          String(normalizedDet.legacyAtsScore)
-        );
-      }
       saveVersionedAssessmentSummary(storedUser.id, normalizedDet);
 
       setAnalyzing(false);
@@ -390,7 +367,7 @@ function ResumeAnalyzer() {
       {/* Step 1: Two Independent Deterministic Assessment Cards */}
       {deterministicData && (
         <section className="space-y-6">
-          {!deterministicData.isLegacyOnly ? (
+          {!deterministicData.isUnavailable ? (
             <div className="grid items-start gap-6 xl:grid-cols-2">
               {atsCompat && (
                 <AssessmentScoreCard
@@ -406,6 +383,7 @@ function ResumeAnalyzer() {
                   rawCoverage={atsCompat.rawCoverage}
                   minCoverageThreshold={atsCompat.minCoverageThreshold}
                   totals={atsCompat.totals}
+                  unverifiedItems={atsCompat.unverifiedProperties}
                   methodologyNote={atsCompat.methodologyNote}
                   icon={ShieldCheck}
                   headerSlot={
@@ -472,6 +450,7 @@ function ResumeAnalyzer() {
                   rawCoverage={resumeQual.rawCoverage}
                   minCoverageThreshold={resumeQual.minCoverageThreshold}
                   totals={resumeQual.totals}
+                  unverifiedItems={resumeQual.unverifiedCriteria}
                   methodologyNote={resumeQual.methodologyNote}
                   emptyReason={resumeQual.meaningfulContentGate?.reason}
                   icon={Award}
@@ -537,65 +516,14 @@ function ResumeAnalyzer() {
               )}
             </div>
           ) : (
-            /* Explicit Legacy Compatibility Fallback */
-            <div className="rounded-2xl border border-amber-500/30 bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-semibold">
-                    {deterministicData.legacyScoreType} (Legacy Mode)
-                  </h2>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Detailed Parse Readiness (Beta) and Resume Quality (Beta) assessments
-                    were not returned by the server response.
-                  </p>
-                </div>
-                <span className="rounded-full border border-amber-500/30 bg-[var(--warning-soft)] px-3 py-1 text-xs font-medium text-[var(--warning)]">
-                  Legacy Readiness Score
-                </span>
-              </div>
-
-              <div className="mt-4 flex items-baseline">
-                <span className="text-4xl font-semibold">
-                  {deterministicData.legacyAtsScore ?? "N/A"}
-                </span>
-                {typeof deterministicData.legacyAtsScore === "number" && (
-                  <span className="ml-1 text-base text-[var(--text-muted)]">
-                    /100
-                  </span>
-                )}
-              </div>
-
-              {deterministicData.legacyScoreDisclaimer && (
-                <p className="mt-3 flex items-start gap-2 text-xs text-[var(--text-secondary)]">
-                  <Info size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
-                  <span>{deterministicData.legacyScoreDisclaimer}</span>
-                </p>
-              )}
-
-              {deterministicData.legacyAtsBreakdown && (
-                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  {LEGACY_BREAKDOWN_LABELS.map(({ key, label, max }) => {
-                    const val = Number(
-                      deterministicData.legacyAtsBreakdown[key] ?? 0
-                    );
-                    return (
-                      <div
-                        key={key}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs"
-                      >
-                        <div className="flex justify-between">
-                          <span className="text-[var(--text-secondary)]">
-                            {label}
-                          </span>
-                          <span className="font-semibold">
-                            {val}/{max}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6">
+              <h2 className="font-semibold text-[var(--text-primary)]">
+                Assessment Unavailable
+              </h2>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                Detailed Parse Readiness (Beta) and Resume Quality (Beta) assessments
+                were not returned by the server response.
+              </p>
             </div>
           )}
 
@@ -627,7 +555,7 @@ function ResumeAnalyzer() {
           {/* Step 2: Independent AI Qualitative Commentary */}
           <AIFeedbackPanel
             title="AI Resume Commentary & Suggestions"
-            subtitle="Advisory qualitative review — deterministic ATS Compatibility and Resume Quality scores remain unchanged."
+            subtitle="Advisory qualitative review — deterministic Parse Readiness and Resume Quality scores remain unchanged."
             loading={loadingFeedback}
             error={feedbackError}
             feedback={aiFeedback}

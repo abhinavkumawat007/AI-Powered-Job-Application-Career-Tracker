@@ -3,7 +3,7 @@ import { toDisplayText, toStringList, normalizeSkillEvidenceList } from "./safeR
 export const ASSESSMENT_STORAGE_PREFIX = "careerai_assessment_summary_v1";
 
 export const CRITERION_LABELS = {
-  // ATS Compatibility Criteria
+  // Parse Readiness Criteria
   ext_pdf_readable: "PDF File Readability",
   ext_meaningful_text: "Extracted Meaningful Text",
   ext_encoding_integrity: "Character Encoding Integrity",
@@ -223,8 +223,8 @@ export function normalizeATSCompatibility(raw) {
   const scoreRange = normalizeScoreRange(raw.scoreRange);
 
   return {
-    version: toDisplayText(raw.version, "ats-compatibility-v1.1.0"),
-    scoreType: toDisplayText(raw.scoreType, "ATS Compatibility Score"),
+    version: toDisplayText(raw.version, "ats-compatibility-v1.2.0"),
+    scoreType: toDisplayText(raw.scoreType, "Parse Readiness Score"),
     displayName: toDisplayText(raw.displayName, "Parse Readiness (Beta)"),
     isBetaHeuristic: raw.isBetaHeuristic !== false,
     heuristicDisclosure: toDisplayText(raw.heuristicDisclosure),
@@ -492,7 +492,8 @@ export function normalizeResumeAnalysisResponse(raw) {
   return {
     atsCompatibility,
     resumeQuality,
-    isLegacyOnly: !atsCompatibility && !resumeQuality,
+    isUnavailable: !atsCompatibility && !resumeQuality,
+    profileTrack: toDisplayText(raw.profileTrack, "general"),
     structuredFacts:
       raw.structuredFacts && typeof raw.structuredFacts === "object"
         ? raw.structuredFacts
@@ -500,20 +501,6 @@ export function normalizeResumeAnalysisResponse(raw) {
     structuredFactsToken: raw.structuredFactsToken
       ? toDisplayText(raw.structuredFactsToken)
       : null,
-    // Preserve legacy fields for explicit legacy fallback display and Dashboard compatibility
-    legacyAtsScore: toNullableScore(raw.atsScore),
-    legacyScoreType: toDisplayText(raw.scoreType, "Legacy ATS Readiness Score"),
-    legacyScoreDisclaimer: toDisplayText(raw.scoreDisclaimer),
-    legacyProfileTrack: toDisplayText(raw.profileTrack, "general"),
-    legacyRubricNotes: toStringList(raw.rubricNotes),
-    legacyFormattingChecks: {
-      verified: toStringList(raw.formattingChecks?.verified),
-      cannotVerify: toStringList(raw.formattingChecks?.cannotVerify),
-    },
-    legacyAtsBreakdown:
-      raw.atsBreakdown && typeof raw.atsBreakdown === "object"
-        ? raw.atsBreakdown
-        : null,
     skills: toStringList(raw.skills),
     resumeContext: toDisplayText(raw.resumeContext),
   };
@@ -650,11 +637,10 @@ export function extractPriorityImprovements(assessment, limit = 3) {
 }
 
 /**
- * Resolves independent Dashboard score presentation from versioned assessment storage
- * with explicit fallback to legacy ATS readiness when no v1 assessment summary exists.
+ * Resolves independent Dashboard score presentation from versioned assessment storage.
  * Never silently converts older normalized scores (without scoreRange) into exact scores.
  */
-export function getDashboardScoreDisplay({ summary, legacyScore = 0 }) {
+export function getDashboardScoreDisplay({ summary } = {}) {
   const formatSummaryItem = (item) => {
     if (!item || typeof item !== "object") return null;
     const score = toNullableScore(item.score);
@@ -672,7 +658,7 @@ export function getDashboardScoreDisplay({ summary, legacyScore = 0 }) {
       };
     }
 
-    // Legacy v1 cached score without range metadata — preserve explicit non-exact label
+    // Cached v1 score without range metadata — preserve explicit non-exact label
     return {
       score,
       scoreRange: null,
@@ -699,17 +685,11 @@ export function getDashboardScoreDisplay({ summary, legacyScore = 0 }) {
         (atsItem && !atsItem.hasRangeMetadata) ||
           (qualityItem && !qualityItem.hasRangeMetadata)
       ),
-      legacyScore: toNullableScore(legacyScore),
     };
   }
 
-  const cleanLegacy =
-    typeof legacyScore === "number" && Number.isFinite(legacyScore) && legacyScore > 0
-      ? Math.round(legacyScore)
-      : null;
-
   return {
-    mode: cleanLegacy !== null ? "legacy" : "empty",
+    mode: "empty",
     atsScore: null,
     qualityScore: null,
     atsDisplay: "—",
@@ -717,6 +697,5 @@ export function getDashboardScoreDisplay({ summary, legacyScore = 0 }) {
     atsRange: null,
     qualityRange: null,
     hasLegacyUnrangedV1: false,
-    legacyScore: cleanLegacy,
   };
 }

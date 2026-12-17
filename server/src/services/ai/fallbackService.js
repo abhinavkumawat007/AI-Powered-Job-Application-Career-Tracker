@@ -1,3 +1,9 @@
+const {
+  classifyResumeSkillEvidenceBuckets,
+  selectComplementarySkillsForResume,
+  groundResumeFeedback,
+} = require("../../utils/aiGroundingUtils");
+
 const createFallbackAnalysis = ({
   missingTechnicalSkills = [],
   missingSoftSkills = [],
@@ -70,79 +76,112 @@ const createFallbackAnalysis = ({
 };
 
 const createResumeFallbackFeedback = ({
-  atsScore = 0,
-  atsBreakdown = {},
+  atsCompatibility = null,
+  resumeQuality = null,
   detectedSkills = [],
   isFresherProfile = false,
+  resumeText = "",
+  skillEvidence = null,
+  targetRole = "",
 } = {}) => {
   const strengths = [];
   const weaknesses = [];
   const suggestions = [];
 
-  if (atsBreakdown.contactInformation >= 7) {
+  const atsChecks = Array.isArray(atsCompatibility?.checks)
+    ? Object.fromEntries(atsCompatibility.checks.map((c) => [c.id, c]))
+    : {};
+  const rqChecks = Array.isArray(resumeQuality?.checks)
+    ? Object.fromEntries(resumeQuality.checks.map((c) => [c.id, c]))
+    : {};
+
+  const resolvedEvidence =
+    skillEvidence ||
+    (resumeText ? classifyResumeSkillEvidenceBuckets(resumeText) : null);
+  const demonstratedSkills = resolvedEvidence?.demonstratedNames || [];
+  const listedOnlySkills = resolvedEvidence?.listOnlyNames || [];
+  const learningSkills = resolvedEvidence?.learningNames || [];
+
+  const hasEmail = atsChecks.cnt_email?.status === "Passed";
+  const hasPhone = atsChecks.cnt_phone?.status === "Passed";
+  const hasLinks =
+    atsChecks.cnt_profile_links?.status === "Passed" ||
+    Boolean(atsCompatibility?.linkSummary?.hasLinkedInProfile) ||
+    Boolean(atsCompatibility?.linkSummary?.hasGitHubProfile);
+
+  if (hasEmail && (hasPhone || hasLinks)) {
     strengths.push(
       "Contact details (email, phone, or profile links) are clearly included."
     );
-  } else {
+  } else if (atsCompatibility) {
     weaknesses.push(
-      "Contact information is incomplete (verify email, phone, GitHub, and LinkedIn links)."
+      "Contact information could be clearer (verify email, phone, and clickable profile links)."
     );
     suggestions.push(
-      "Include a valid email address, phone number, and links to LinkedIn and GitHub in the header."
+      "Include your existing valid email address, phone number, and complete LinkedIn/GitHub URLs cleanly in the header."
     );
   }
 
-  if (detectedSkills.length >= 6) {
+  // Rule 1: Never call listed-only or still-learning skills "proficient" or "demonstrated"
+  if (demonstratedSkills.length > 0) {
     strengths.push(
-      `Demonstrates ${detectedSkills.length} recognized technical skills (${detectedSkills.slice(0, 5).join(", ")}).`
+      `Applies ${demonstratedSkills.length} technical skill(s) inside project or role descriptions (${demonstratedSkills.slice(0, 5).join(", ")}).`
     );
-  } else {
-    weaknesses.push(
-      "Relatively few recognized technical skills were detected from the resume text."
-    );
-    suggestions.push(
-      "Group your genuine technical skills cleanly by category (Languages, Frameworks, Databases, Tools)."
-    );
-  }
-
-  if (atsBreakdown.projects >= 10) {
+  } else if (listedOnlySkills.length > 0) {
     strengths.push(
-      "Includes a dedicated projects section with action-oriented descriptions."
+      `Lists ${listedOnlySkills.length} technical skill(s) in the Skills inventory (${listedOnlySkills.slice(0, 5).join(", ")}), though practical project evidence is limited.`
     );
-  } else {
-    weaknesses.push(
-      "Projects section could be strengthened with clearer scope and outcomes."
-    );
-    suggestions.push(
-      "Describe each project with your role, technology stack, and concrete results."
+  } else if (!resolvedEvidence && detectedSkills.length >= 6) {
+    strengths.push(
+      `Lists ${detectedSkills.length} recognized technical skills (${detectedSkills.slice(0, 5).join(", ")}).`
     );
   }
 
-  if (atsBreakdown.education >= 8) {
-    strengths.push("Education credentials and academic metrics are clearly stated.");
+  if (listedOnlySkills.length > 0 || learningSkills.length > 0) {
+    weaknesses.push(
+      "Several listed skills lack concrete implementation context inside project descriptions."
+    );
+    suggestions.push(
+      "For existing projects where you already used any listed skill, describe the specific implementation method inside that project's bullets."
+    );
+  }
+
+  if (rqChecks.exp_responsibilities?.status === "Passed") {
+    strengths.push(
+      isFresherProfile
+        ? "Existing project bullets include clear technical actions and implementation details."
+        : "Existing project and role bullets include clear technical actions and implementation details."
+    );
   } else {
+    weaknesses.push(
+      isFresherProfile
+        ? "Existing project bullets could better connect actions, methods, and reasons or outcomes."
+        : "Existing project or role bullets could better connect actions, methods, and reasons or outcomes."
+    );
+    suggestions.push(
+      "Rewrite existing bullets into complete sentences stating the action, technical method, and the reason, trade-off, or measured outcome."
+    );
+  }
+
+  if (rqChecks.edu_academic_clarity?.status === "Passed") {
+    strengths.push("Education credentials and academic timeline are clearly stated.");
+  } else if (rqChecks.edu_academic_clarity?.status === "Failed") {
     weaknesses.push("Education details or graduation timeline could be clearer.");
     suggestions.push(
-      "List your institution, degree, graduation year (or expected graduation), and GPA/percentage."
+      "Format your existing degree, institution, and completion or expected graduation year clearly."
     );
   }
 
-  if (isFresherProfile && atsBreakdown.experience < 10) {
+  // Rule 2 & Rule 3: For freshers, never suggest adding an internship section and only refine existing work descriptions
+  if (isFresherProfile && rqChecks.ach_concrete_outcomes?.status !== "Passed") {
     suggestions.push(
-      "As an early-career/fresher candidate, highlight academic capstones, open-source work, or internships with measurable outcomes."
-    );
-  } else if (atsBreakdown.experience < 8) {
-    weaknesses.push(
-      "Professional experience or internship details were limited or not clearly headed."
-    );
-    suggestions.push(
-      "Use a clear Experience or Internships heading with dates, role titles, and bullet points."
+      "Refine the wording of your existing academic or personal projects to clarify the concrete problem solved and verified deliverables."
     );
   }
 
   if (strengths.length === 0) {
     strengths.push(
-      "Text was successfully extracted from the PDF, making it readable by text-based parsers."
+      "Text was successfully extracted from the PDF, making existing sections readable by text-based parsers."
     );
   }
 
@@ -152,12 +191,44 @@ const createResumeFallbackFeedback = ({
     );
   }
 
-  return {
-    summary: `Deterministic fallback feedback: your resume scored ${atsScore}/100 on the internal ATS Readiness rubric based on extracted text and PDF structure. Cloud AI commentary was unavailable, so these points reflect deterministic checks only.`,
+  const parseRange = atsCompatibility?.scoreRange?.displayText;
+  const qualRange = resumeQuality?.scoreRange?.displayText;
+  const scoreNote =
+    parseRange || qualRange
+      ? `Deterministic heuristic ranges — Parse Readiness: ${parseRange ?? "Unavailable"}/100, Resume Quality: ${qualRange ?? "Unavailable"}/100.`
+      : "Deterministic checks were evaluated without cloud AI commentary.";
+
+  // Rule 4: At most 3 complementary skills relevant to existing projects and target role
+  const missingSkills = resumeText
+    ? selectComplementarySkillsForResume({
+        resumeText,
+        targetRole,
+        skillEvidence: resolvedEvidence,
+      })
+    : [];
+
+  const draft = {
+    summary: `Deterministic fallback feedback: ${scoreNote} Cloud AI commentary was unavailable, so these points reflect deterministic checks only.`,
     strengths: strengths.slice(0, 5),
     weaknesses: weaknesses.slice(0, 5),
-    missingSkills: [],
+    missingSkills: missingSkills.slice(0, 3),
     suggestions: suggestions.slice(0, 6),
+  };
+
+  if (!resumeText) return draft;
+
+  const grounded = groundResumeFeedback(draft, resumeText, null, {
+    profileTrack: isFresherProfile ? "fresher" : "general",
+    targetRole,
+    skillEvidence: resolvedEvidence,
+  });
+
+  return {
+    summary: grounded.summary,
+    strengths: grounded.strengths.slice(0, 5),
+    weaknesses: grounded.weaknesses.slice(0, 5),
+    missingSkills: grounded.missingSkills.slice(0, 3),
+    suggestions: grounded.suggestions.slice(0, 6),
   };
 };
 

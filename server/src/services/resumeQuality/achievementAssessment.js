@@ -2,9 +2,14 @@ const {
   CATEGORY_META,
   CRITERIA_WEIGHTS,
   STATUS,
+  roundTwo,
   createQualityCheck,
 } = require("./resumeQualityConfig");
-const { stripBulletPrefix } = require("./resumeContentParser");
+const { stripBulletPrefix, segmentEntries } = require("./resumeContentParser");
+const {
+  analyzeSentenceTriad,
+  isKeywordSoupOrTagLine,
+} = require("./experienceAssessment");
 
 const STOPWORDS = new Set([
   "the", "a", "an", "and", "or", "in", "on", "of", "for", "to", "with", "using",
@@ -135,10 +140,47 @@ const PREFIX_METRIC_REGEX =
 const METRIC_VALUE_REGEX =
   /\b(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\+?\s*(?:[a-z][a-z-]{1,18}\s+){0,2}(%|percent|ms|s|sec|seconds|minutes|hrs|hours|x|times|users|students|records|requests|endpoints|routes|tests?|test\s+cases?|cases|models?|pipelines?|components|pages|mb|kb|gb)(?=\s|$|[,.;:!?)/])/gi;
 
-// Strong qualitative engineering/academic impact requires an explicit engineering outcome or verification action
-// (bare buzzwords like "JWT" or "API validation" without implementation/resolution context do not match)
+// Strong qualitative engineering/academic impact requires an explicit engineering outcome,
+// verification, or active non-passive deliverable mechanism paired with a real method
+// (bare generic "tested the application and fixed bugs" and passive "that uses JWT..." earn 0).
+const NAMED_PROBLEM_OR_TEST_REGEX =
+  /\b(?:unit\s+tests?|integration\s+tests?|automated\s+tests?|regression\s+(?:test\s+)?suites?|e2e|end[- ]to[- ]end\s+tests?|race\s+condition|deadlock|memory\s+leak|timeout|bottleneck|n\+1|data\s+leakage|stale\s+state|unauthorized\s+access|cve|vulnerability)\b/i;
+
+const PASSIVE_TECH_CLAUSE_REGEX =
+  /\bthat\s+(?:uses?|includes?|has|contains?|runs?\s+on)\b/i;
+
+const DELIVERABLE_MECHANISM_OR_VERIFICATION_REGEX =
+  /\b(?:validated|benchmarked|evaluated\s+(?:[a-z0-9-]+\s+){0,2}(?:models?|algorithms?)|trained\s+and\s+validated|row[- ]level\s+security|offline\s+fallback|email\s+verification|real[- ]time\s+(?:[a-z]+\s+){0,2}(?:sync|collaboration)|workflow\s+engine|task\s+scheduler|dependency\s+graph|access\s+control|rate[- ]?limit(?:ing)?|pagination|composite\s+index(?:ing)?|event\s+sync|schema\s+validation|ci\/cd)\b/i;
+
 const QUALITATIVE_DEPTH_REGEX =
   /\b(?:resolv(?:e|ed|ing)|fixed|eliminat(?:e|ed|ing)|prevent(?:ed|ing)|mitigat(?:e|ed|ing)|streamlined|unit\s+tests?|integration\s+tests?|automated\s+tests?|regression\s+(?:test\s+)?suites?|benchmark(?:ed|ing)?|compar(?:ed|ing)\s+(?:\d+\s+)?[a-z\s]{0,20}models?|peer[- ]reviewed|published|hackathon|winner|finalist|first\s+prize|deadlock|race\s+condition|deployed\s+(?:to|on|containerized)|(?:built|implemented|engineered|designed|ensured)\s+[^.]{0,50}\b(?:fault[- ]toleran\w*|graceful\s+degradation|leak[- ]free\s+(?:preprocessing|pipeline)|deterministic\s+scoring|automated\s+(?:[a-z]+\s+){0,2}(?:pipeline|validation|workflow|grading|testing)|rate[- ]?limit(?:ing)?))\b/i;
+
+const isGenericVagueTestOrBugfix = (line, triad, metricClaim) =>
+  /\b(?:fixed|resolved|tested|debugged)\b/i.test(line) &&
+  !triad.hasMethod &&
+  !metricClaim &&
+  !NAMED_PROBLEM_OR_TEST_REGEX.test(line) &&
+  !triad.hasReasonOrOutcome;
+
+const hasConsistentImpactDepth = (line, triad, metricClaim) => {
+  if (!triad.isRealSentence || !triad.hasAction) return false;
+  if (isGenericVagueTestOrBugfix(line, triad, metricClaim)) return false;
+  if (/\b(?:peer[- ]reviewed|published|hackathon|winner|finalist|first\s+prize)\b/i.test(line)) {
+    return true;
+  }
+  if (!triad.hasMethod && !NAMED_PROBLEM_OR_TEST_REGEX.test(line)) return false;
+  if (PASSIVE_TECH_CLAUSE_REGEX.test(line) && !triad.hasReasonOrOutcome) return false;
+
+  if (QUALITATIVE_DEPTH_REGEX.test(line)) return true;
+  if (DELIVERABLE_MECHANISM_OR_VERIFICATION_REGEX.test(line)) return true;
+  if (
+    triad.hasFullTriad &&
+    (QUALITATIVE_OUTCOME_REGEX.test(line) || ACTION_DELIVERABLE_REGEX.test(line))
+  ) {
+    return true;
+  }
+  return false;
+};
 
 /**
  * Extracts validated-looking impact metric tokens while filtering dates, versions, IDs, GPAs,
@@ -188,54 +230,172 @@ const extractMeaningfulMetricClaim = (line) => {
   return null;
 };
 
-/**
- * Evaluates Achievements and Impact (20 points).
- * Allows freshers to achieve full 20/20 via strong qualitative outcomes without numbers;
- * deduplicates equivalent claims and rejects arbitrary numbers/IDs/versions.
- */
-const assessAchievementsAndImpact = (parsedResume) => {
-  const { sections } = parsedResume;
-  const candidateLines = [
-    ...(sections.experience?.lines || []),
-    ...(sections.projects?.lines || []),
-    ...(sections.research?.lines || []),
-    ...(sections.achievements?.lines || []),
-    ...(sections.publications?.lines || []),
-  ];
+const scoreEntryAchievements = (entry) => {
+  const titleClean = stripBulletPrefix(entry?.title || "").trim();
+  const bodyRaw = (entry?.lines || [])
+    .map(stripBulletPrefix)
+    .map((l) => l.trim())
+    .filter((l) => l && l !== titleClean);
 
-  const uniqueLines = deduplicateAchievements(candidateLines);
+  const uniqueLines = deduplicateAchievements(
+    bodyRaw.length > 0 ? bodyRaw : titleClean ? [titleClean] : []
+  );
 
-  const outcomeLines = [];
-  const impactDepthSignals = [];
+  let outcomeTriadCount = 0;
+  let partialOutcomeCount = 0;
+  let realSentenceCount = 0;
+  const depthSignals = [];
   const seenMetrics = new Set();
 
   for (const line of uniqueLines) {
-    const hasQualitative =
-      QUALITATIVE_OUTCOME_REGEX.test(line) || ACTION_DELIVERABLE_REGEX.test(line);
+    if (isKeywordSoupOrTagLine(line, { entryTitle: titleClean })) continue;
+
+    const triad = analyzeSentenceTriad(line, { entryTitle: titleClean });
+    if (!triad.isRealSentence) continue;
+    realSentenceCount += 1;
+
     const metricClaim = extractMeaningfulMetricClaim(line);
+    const isGenericVague = isGenericVagueTestOrBugfix(line, triad, metricClaim);
+    const hasQualitative =
+      !isGenericVague &&
+      (QUALITATIVE_OUTCOME_REGEX.test(line) ||
+        ACTION_DELIVERABLE_REGEX.test(line) ||
+        DELIVERABLE_MECHANISM_OR_VERIFICATION_REGEX.test(line));
+    const hasDepth = hasConsistentImpactDepth(line, triad, metricClaim);
 
-    if (hasQualitative || metricClaim) {
-      outcomeLines.push(line);
+    if (triad.hasFullTriad && (hasQualitative || metricClaim || hasDepth)) {
+      outcomeTriadCount += 1;
+    } else if (triad.hasAction && (hasQualitative || metricClaim || hasDepth)) {
+      partialOutcomeCount += 1;
     }
 
-    if (metricClaim && !seenMetrics.has(metricClaim)) {
+    if (triad.hasAction && metricClaim && !seenMetrics.has(metricClaim)) {
       seenMetrics.add(metricClaim);
-      impactDepthSignals.push({ type: "quantified", token: metricClaim, line });
-    } else if (QUALITATIVE_DEPTH_REGEX.test(line)) {
-      impactDepthSignals.push({ type: "qualitative_depth", token: "qualitative_outcome", line });
+      depthSignals.push({ type: "quantified", token: metricClaim, isFullTriad: triad.hasFullTriad });
+      if (hasDepth && triad.hasFullTriad) {
+        depthSignals.push({ type: "qualitative_depth", token: "qualitative_outcome", isFullTriad: true });
+      }
+    } else if (hasDepth) {
+      depthSignals.push({ type: "qualitative_depth", token: "qualitative_outcome", isFullTriad: triad.hasFullTriad });
     }
   }
 
-  // 1. ach_concrete_outcomes (10 pts)
-  let outcomePoints = 0;
-  let outcomeStatus = STATUS.FAILED;
-  if (outcomeLines.length >= 2) {
-    outcomePoints = 10;
-    outcomeStatus = STATUS.PASSED;
-  } else if (outcomeLines.length === 1) {
-    outcomePoints = 5;
-    outcomeStatus = STATUS.PARTIALLY_PASSED;
+  let outcomeScore = 0;
+  if (
+    outcomeTriadCount >= 2 ||
+    (outcomeTriadCount >= 1 && partialOutcomeCount >= 1) ||
+    (outcomeTriadCount >= 1 && outcomeTriadCount === realSentenceCount)
+  ) {
+    outcomeScore = 10;
+  } else if (outcomeTriadCount === 1) {
+    outcomeScore = 7;
+  } else if (partialOutcomeCount >= 2) {
+    outcomeScore = 7;
+  } else if (partialOutcomeCount === 1) {
+    outcomeScore = 4;
   }
+
+  let depthScore = 0;
+  if (depthSignals.length >= 2 || (depthSignals.length === 1 && depthSignals[0].isFullTriad && realSentenceCount === 1)) {
+    depthScore = 10;
+  } else if (depthSignals.length === 1) {
+    depthScore = depthSignals[0].isFullTriad ? 7 : 5;
+  }
+
+  return {
+    outcomeScore,
+    depthScore,
+    outcomeCount: outcomeTriadCount + partialOutcomeCount,
+    quantifiedCount: depthSignals.filter((s) => s.type === "quantified").length,
+    qualDepthCount: depthSignals.filter((s) => s.type === "qualitative_depth").length,
+  };
+};
+
+/**
+ * Evaluates Achievements and Impact (20 points) by scoring each project/role
+ * entry separately and averaging across evaluated entries. Requires real sentences
+ * with action + method + reason/trade-off/outcome for full credit; keyword soup earns 0.
+ */
+const assessAchievementsAndImpact = (parsedResume) => {
+  const {
+    sections,
+    experienceEntries = [],
+    projectEntries = [],
+    researchEntries = [],
+  } = parsedResume;
+
+  let entriesToScore = [...experienceEntries, ...projectEntries, ...researchEntries];
+  const standaloneLines = [
+    ...(sections.achievements?.lines || []),
+    ...(sections.publications?.lines || []),
+  ].filter(Boolean);
+
+  if (entriesToScore.length === 0) {
+    const fallbackLines = [
+      ...(sections.experience?.lines || []),
+      ...(sections.projects?.lines || []),
+      ...(sections.research?.lines || []),
+      ...standaloneLines,
+    ].filter(Boolean);
+    if (fallbackLines.length > 0) {
+      entriesToScore = segmentEntries(fallbackLines);
+    }
+  }
+
+  if (entriesToScore.length === 0) {
+    const emptyOutcome = createQualityCheck({
+      id: "ach_concrete_outcomes",
+      category: CATEGORY_META.ACHIEVEMENTS_IMPACT.id,
+      maxWeight: CRITERIA_WEIGHTS.ach_concrete_outcomes,
+      earnedPoints: 0,
+      status: STATUS.FAILED,
+      evidence: "No project or role entries present to evaluate outcomes.",
+      explanation:
+        "Evaluates candidate-reported outcomes inside real sentences combining action, method, and reason or outcome (numbers optional).",
+      recommendation:
+        "Include specific deliverables, resolved problems, or test suites in complete project/role sentences.",
+    });
+    const emptyDepth = createQualityCheck({
+      id: "ach_impact_evidence_depth",
+      category: CATEGORY_META.ACHIEVEMENTS_IMPACT.id,
+      maxWeight: CRITERIA_WEIGHTS.ach_impact_evidence_depth,
+      earnedPoints: 0,
+      status: STATUS.FAILED,
+      evidence: "No project or role entries present to evaluate impact depth.",
+      explanation:
+        "Evaluates candidate-reported impact depth in real sentences while rejecting keyword soup and unrelated numbers.",
+      recommendation:
+        "Support key bullets with concrete engineering impact, trade-offs resolved, or verified metrics.",
+    });
+    return [emptyOutcome, emptyDepth];
+  }
+
+  const perEntry = entriesToScore.map(scoreEntryAchievements);
+  const n = perEntry.length;
+
+  let outcomePoints = roundTwo(
+    perEntry.reduce((sum, e) => sum + e.outcomeScore, 0) / n
+  );
+  let depthPoints = roundTwo(
+    perEntry.reduce((sum, e) => sum + e.depthScore, 0) / n
+  );
+
+  // Respect explicit non-soup academic awards / publications alongside projects without letting keyword soup inflate
+  const uniqueStandalone = deduplicateAchievements(standaloneLines).filter(
+    (l) => !isKeywordSoupOrTagLine(l) && (QUALITATIVE_OUTCOME_REGEX.test(l) || extractMeaningfulMetricClaim(l))
+  );
+  if (uniqueStandalone.length > 0 && outcomePoints > 0 && outcomePoints < 10) {
+    outcomePoints = Math.min(10, roundTwo(outcomePoints + 1));
+  }
+
+  const totalOutcomes = perEntry.reduce((s, e) => s + e.outcomeCount, 0) + uniqueStandalone.length;
+  const quantifiedCount = perEntry.reduce((s, e) => s + e.quantifiedCount, 0);
+  const qualDepthCount = perEntry.reduce((s, e) => s + e.qualDepthCount, 0);
+
+  const outcomeStatus =
+    outcomePoints >= 8.5 ? STATUS.PASSED : outcomePoints > 0 ? STATUS.PARTIALLY_PASSED : STATUS.FAILED;
+  const depthStatus =
+    depthPoints >= 8.5 ? STATUS.PASSED : depthPoints > 0 ? STATUS.PARTIALLY_PASSED : STATUS.FAILED;
 
   const outcomeCheck = createQualityCheck({
     id: "ach_concrete_outcomes",
@@ -243,28 +403,14 @@ const assessAchievementsAndImpact = (parsedResume) => {
     maxWeight: CRITERIA_WEIGHTS.ach_concrete_outcomes,
     earnedPoints: outcomePoints,
     status: outcomeStatus,
-    evidence: `Identified ${outcomeLines.length} unique candidate-reported outcome/deliverable statement(s) after deduplication.`,
+    evidence: `Scored ${n} entry/entries separately (avg ${outcomePoints}/10); identified ${totalOutcomes} candidate-reported real-sentence outcome statement(s).`,
     explanation:
-      "Evaluates candidate-reported completed features, problem resolutions, reliability/testing mechanisms, or academic/research outcomes (numbers are not mandatory).",
+      "Evaluates candidate-reported outcomes inside real sentences with action, method, and reason/trade-off/outcome (numbers not mandatory; keyword lists earn 0).",
     recommendation:
       outcomeStatus === STATUS.PASSED
         ? null
-        : "Include specific outcomes such as shipped features, defects resolved, test suites added, or academic/research deliverables.",
+        : "Include specific outcomes such as shipped features, defects resolved, or test suites written as real sentences.",
   });
-
-  // 2. ach_impact_evidence_depth (10 pts) — strong qualitative outcomes eligible for full 10 pts
-  let depthPoints = 0;
-  let depthStatus = STATUS.FAILED;
-  if (impactDepthSignals.length >= 2) {
-    depthPoints = 10;
-    depthStatus = STATUS.PASSED;
-  } else if (impactDepthSignals.length === 1) {
-    depthPoints = 5;
-    depthStatus = STATUS.PARTIALLY_PASSED;
-  }
-
-  const quantifiedCount = impactDepthSignals.filter((s) => s.type === "quantified").length;
-  const qualDepthCount = impactDepthSignals.filter((s) => s.type === "qualitative_depth").length;
 
   const depthCheck = createQualityCheck({
     id: "ach_impact_evidence_depth",
@@ -272,13 +418,13 @@ const assessAchievementsAndImpact = (parsedResume) => {
     maxWeight: CRITERIA_WEIGHTS.ach_impact_evidence_depth,
     earnedPoints: depthPoints,
     status: depthStatus,
-    evidence: `${impactDepthSignals.length} unique impact depth signal(s) (${quantifiedCount} metric-backed, ${qualDepthCount} strong qualitative engineering/academic outcomes; numbers filtered for IDs/versions/dates). Claims are candidate-reported and unverified.`,
+    evidence: `Averaged across ${n} entry/entries (${depthPoints}/10): ${quantifiedCount} metric-backed, ${qualDepthCount} qualitative engineering/academic outcome(s) in real sentences (claims candidate-reported).`,
     explanation:
-      "Evaluates candidate-reported impact depth from measurable metrics or rigorous qualitative engineering/research outcomes while rejecting unrelated numbers and duplicate claims.",
+      "Evaluates candidate-reported impact depth inside real sentences while ignoring keyword soup, bare buzzwords, and unrelated numbers.",
     recommendation:
       depthStatus === STATUS.PASSED
         ? null
-        : "Support key bullets with concrete engineering impact such as bugs/bottlenecks resolved, testing coverage, or verified metrics.",
+        : "Support bullets in each entry with concrete engineering impact such as bottlenecks/bugs resolved, testing suites, or verified metrics.",
   });
 
   return [outcomeCheck, depthCheck];

@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-function AIInsights({ applications = [], resumeScore = 0, scoreDisplay = null }) {
+function AIInsights({ applications = [], scoreDisplay = null }) {
   const navigate = useNavigate();
 
   const totalApplications = applications.length;
@@ -35,14 +35,6 @@ function AIInsights({ applications = [], resumeScore = 0, scoreDisplay = null })
       icon: FileText,
       title: "Independent Resume Assessments",
       text: `${atsText} · ${qualText}. Open Resume Analyzer for full evidence & coverage.${scoreDisplay.hasLegacyUnrangedV1 ? " (*Re-analyze to display score range.)" : ""}`,
-      action: () => navigate("/resume-analyzer"),
-    });
-  } else if (scoreDisplay?.mode === "legacy" || resumeScore > 0) {
-    const legScore = scoreDisplay?.legacyScore ?? resumeScore;
-    insights.push({
-      icon: FileText,
-      title: "Legacy Resume Analysis",
-      text: `Your legacy ATS readiness score is ${legScore}/100. Re-upload in Resume Analyzer for independent Parse Readiness (Beta) and Resume Quality (Beta) ranges.`,
       action: () => navigate("/resume-analyzer"),
     });
   } else {

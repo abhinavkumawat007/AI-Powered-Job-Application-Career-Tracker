@@ -220,7 +220,7 @@ const detectCareerStage = ({
         nonInternRoleCount: 0,
         reason: hasInternshipInExp
           ? "Detected internship/trainee experience and early-career/project context."
-          : "Detected academic/project-centric early-career profile without non-internship roles.",
+          : "Detected academic and project-focused early-career profile.",
         uncertaintyReason: null,
       };
     }
@@ -390,6 +390,94 @@ const parseResumeContent = (extraction, { now = new Date() } = {}) => {
   };
 };
 
+const TAG_LIST_PREFIX_REGEX =
+  /^(?:tech(?:nologies)?(?:\s+used)?|tech\s*stack|tools?(?:\s+used)?|environment|stack|built\s+with|skills?\s*used)\s*[:\-–—]/i;
+
+const CONTRIBUTION_ACTION_VERB_REGEX =
+  /\b(?:built|developed|implemented|engineered|architected|designed|created|integrated|deployed|configured|optimized|refactored|migrated|automated|tested|queried|containerized|secured|validated|structured|modeled|trained|evaluated|benchmarked|launched|maintained|resolved|debugged|authored|analyzed|predicted|researched|constructed|delivered|wrote)\b/i;
+
+const STACK_LEARNING_INTENT_REGEX =
+  /\b(?:interested\s+in\s+learn(?:ing)?|currently\s+learn(?:ing)?|planning\s+to\s+learn|want\s+to\s+learn|eager\s+to\s+learn|looking\s+(?:forward\s+)?to\s+learn(?:ing)?|hoping\s+to\s+learn|will\s+learn|to\s+be\s+learned)\b/i;
+
+const STACK_GENERIC_STUB_REGEX =
+  /^(?:worked\s+on|helped\s+with|assisted\s+in|did\s+coding\s+for|made\s+a?\s*project|participated\s+in|learned\s+about|responsible\s+for\s+(?:tasks|coding|work|projects?))\b/i;
+
+const STACK_PROSE_WORDS = new Set([
+  "a", "an", "the", "to", "for", "of", "in", "on", "by", "with", "using", "via",
+  "from", "into", "that", "which", "while", "because", "so", "without", "instead",
+  "over", "and", "or", "as", "at", "ensuring", "preventing", "reducing", "improving",
+  "enabling",
+]);
+
+/**
+ * Shared tech-stack line detector (supports both explicit "Tech Stack:" labels
+ * and unlabeled stack lines such as "Org · React, TypeScript, Supabase, ..." or "React, Node.js, MongoDB").
+ */
+const isTechStackLine = (rawLine, { entryTitle = "" } = {}) => {
+  const clean = stripBulletPrefix(rawLine).trim();
+  if (!clean) return false;
+  const titleClean = stripBulletPrefix(entryTitle || "").trim();
+  if (titleClean && clean === titleClean && !TAG_LIST_PREFIX_REGEX.test(clean)) {
+    return false;
+  }
+
+  if (TAG_LIST_PREFIX_REGEX.test(clean)) return true;
+
+  // Prose lines starting with or containing an active engineering sentence verb are not stack lists
+  if (CONTRIBUTION_ACTION_VERB_REGEX.test(clean)) return false;
+
+  const segments = clean.split(/\s*[·|]\s*/).map((s) => s.trim()).filter(Boolean);
+  const tail = segments.length > 1 ? segments[segments.length - 1] : clean;
+  const commaParts = tail.split(/[,;|/]+/).map((p) => p.trim()).filter(Boolean);
+  const words = tail.split(/\s+/).filter(Boolean);
+  const proseGlue = words.filter((w) =>
+    STACK_PROSE_WORDS.has(w.toLowerCase().replace(/[^a-z]/g, ""))
+  ).length;
+  const skillsInTail = extractSkills(tail);
+  const skillsInFull = extractSkills(clean);
+
+  if (commaParts.length >= 2 && (skillsInTail.length >= 2 || skillsInFull.length >= 2)) {
+    return true;
+  }
+  if (words.length >= 3 && proseGlue === 0 && skillsInFull.length >= 2) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Shared real contribution sentence detector used consistently across Resume Quality and Job Match.
+ * Excludes entry headers, tech-stack lines (labeled or unlabeled), learning intents, and vague stubs.
+ */
+const isRealContributionSentence = (rawLine, { entryTitle = "" } = {}) => {
+  const clean = stripBulletPrefix(rawLine).trim();
+  if (!clean) return false;
+  const titleClean = stripBulletPrefix(entryTitle || "").trim();
+  if (titleClean && clean === titleClean) return false;
+  if (isTechStackLine(clean, { entryTitle })) return false;
+  if (STACK_LEARNING_INTENT_REGEX.test(clean)) return false;
+
+  // Strip optional bullet category label (e.g. "Frontend:", "Backend:", "AI Features:")
+  const body = clean.replace(/^[a-z][a-z0-9\s/-]{1,22}:\s+/i, "").trim();
+  if (!body || STACK_GENERIC_STUB_REGEX.test(body)) return false;
+  if (/^(?:used|worked\s+with|familiar\s+with|leveraged)\s+[a-z0-9+.#,\s]+$/i.test(body)) {
+    return false;
+  }
+
+  const words = body.split(/\s+/).filter(Boolean);
+  if (words.length < 5) return false;
+  return CONTRIBUTION_ACTION_VERB_REGEX.test(body);
+};
+
+/**
+ * Returns true iff the project or role entry contains at least one real contribution sentence.
+ */
+const entryHasRealContributionSentence = (entry) => {
+  if (!entry || !Array.isArray(entry.lines)) return false;
+  const entryTitle = entry.title || "";
+  return entry.lines.some((line) => isRealContributionSentence(line, { entryTitle }));
+};
+
 module.exports = {
   redactSensitiveText,
   stripBulletPrefix,
@@ -398,6 +486,10 @@ module.exports = {
   detectCareerStage,
   assessMeaningfulResumeContent,
   parseResumeContent,
+  isTechStackLine,
+  isRealContributionSentence,
+  entryHasRealContributionSentence,
+  TAG_LIST_PREFIX_REGEX,
   INTERNSHIP_OR_TRAINEE_REGEX,
   PROFESSIONAL_ROLE_REGEX,
   FREELANCE_OR_CONTRACT_REGEX,

@@ -397,6 +397,7 @@ function JobMatcher() {
                 rawCoverage={assessment.rawCoverage}
                 minCoverageThreshold={assessment.minCoverageThreshold}
                 totals={assessment.totals}
+                unverifiedItems={assessment.unverifiedRequirements}
                 methodologyNote={assessment.methodologyNote}
                 icon={GitCompareArrows}
                 headerSlot={

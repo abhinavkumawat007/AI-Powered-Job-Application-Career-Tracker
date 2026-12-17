@@ -9,9 +9,10 @@ const {
   getSkillEvidence,
 } = require("../src/utils/skillUtils");
 const {
-  calculateATSScore,
+  deriveProfileTrack,
   analyzeResume,
 } = require("../src/controllers/resumeController");
+const { evaluateResumeQuality } = require("../src/services/resumeQuality/resumeQualityEngine");
 const {
   computeDeterministicJobMatch,
   matchJobDescription,
@@ -188,88 +189,52 @@ Worked on R&D initiatives, B2C digital products, USB-C hardware integration, and
 // 2. ATS READINESS SCORING RUBRIC TESTS
 // ======================================================
 
-test("ATS Scoring: resists keyword stuffing and duplicate aliases", () => {
-  const normal = calculateATSScore(
-    "Education\nB.Tech CS CGPA 8.5\nTechnical Skills\nReact, Node.js, MongoDB\nProjects\nBuilt app using React",
-    { total: 1 }
+test("Canonical skill detection & profile track: resists keyword stuffing, duplicate aliases, and keeps fresher/experienced track fair", () => {
+  const normalSkills = displaySkills(
+    extractSkills("Technical Skills\nReact, Node.js, MongoDB", { category: "technical" })
   );
-  const stuffed = calculateATSScore(
-    "Education\nB.Tech CS CGPA 8.5\nTechnical Skills\nReact React React React, Node.js NodeJS, MongoDB MongoDB\nProjects\nBuilt app using React",
-    { total: 1 }
+  const stuffedSkills = displaySkills(
+    extractSkills("Technical Skills\nReact React React React, Node.js NodeJS, MongoDB MongoDB", { category: "technical" })
   );
+  assert.deepEqual(stuffedSkills, normalSkills);
 
-  assert.equal(stuffed.breakdown.technicalSkills, normal.breakdown.technicalSkills);
-  assert.deepEqual(stuffed.detectedSkills, normal.detectedSkills);
-});
-
-test("ATS Scoring: does not misclassify 'international'/'internal' or 'table'/'image'", () => {
-  const baseResume = `
-Summary
-Built an enterprise viewer and classification tool for global users.
-Contact: user@example.com | +91 9876543210
-Education
-B.Tech 2025
-`;
-  const proseWithWords = `
-Summary
-Built an internal database table viewer and image classification tool for international users.
-Contact: user@example.com | +91 9876543210
-Education
-B.Tech 2025
-`;
-  const baseResult = calculateATSScore(baseResume, { total: 1 });
-  const result = calculateATSScore(proseWithWords, { total: 1 });
-  assert.equal(result.breakdown.experience, 5); // fresher signal only, not falsely boosted by "intern"
-  assert.equal(result.breakdown.atsFormatting, baseResult.breakdown.atsFormatting);
-  assert.equal(result.scoreType, "ATS Readiness Score");
-  assert.ok(result.scoreDisclaimer.toLowerCase().includes("internal heuristic"));
-  assert.ok(result.formattingChecks.cannotVerify.length >= 2);
-});
-
-test("ATS Scoring: fairer rubric for fresher resume vs experienced resume", () => {
   const fresherResume = `
 Jane Doe
 jane@example.com | +1 555-234-5678 | github.com/jane | linkedin.com/in/jane
 
 Education
-B.Tech in Computer Science (Expected 2026), CGPA 8.8
+B.Tech in Computer Science (Expected 2026)
 
 Technical Skills
 JavaScript, TypeScript, React, Node.js, Express, MongoDB, SQL, Git
 
 Projects
-Career Tracker Platform
-- Built a full-stack web application serving 250+ users with 40% faster search latency.
-- Implemented REST APIs and JWT authentication using Node.js and MongoDB.
+Career Tracker Platform | Jan 2025 - Present
+- Built a full-stack web application in Node.js and MongoDB to resolve slow search latency across job records.
+- Implemented REST APIs with Express.js and JWT authentication to isolate per-user dashboards safely.
 `;
-
   const experiencedResume = `
 John Smith
 john@example.com | +1 555-876-5432 | github.com/john | linkedin.com/in/john
 
 Experience
-Software Engineer — Acme Corp (Jan 2022 - Present)
-- Built distributed REST APIs serving 10000+ requests/min and reduced p95 latency by 35%.
-- Led React and TypeScript frontend architecture across 3 product teams.
+Software Engineer | Acme Corp | Jan 2022 - Present
+- Engineered distributed REST APIs in Node.js and PostgreSQL with connection pooling to handle burst traffic without timeouts.
+- Refactored React and TypeScript frontend architecture across core dashboards to eliminate duplicate network requests.
 
 Education
-B.S. in Computer Science, 2021, GPA 3.7
+B.S. in Computer Science, 2021
 
 Technical Skills
 JavaScript, TypeScript, React, Node.js, PostgreSQL, Docker, AWS, Git
-
-Projects
-Open Source CLI
-- Designed and deployed a developer CLI tool.
 `;
+  const fresherRq = evaluateResumeQuality({ status: "ok", readable: true, hasMeaningfulText: true, text: fresherResume, pages: [fresherResume], totalPages: 1 });
+  const expRq = evaluateResumeQuality({ status: "ok", readable: true, hasMeaningfulText: true, text: experiencedResume, pages: [experiencedResume], totalPages: 1 });
 
-  const fresherScore = calculateATSScore(fresherResume, { total: 1 });
-  const expScore = calculateATSScore(experiencedResume, { total: 1 });
-
-  assert.equal(fresherScore.profileTrack, "fresher");
-  assert.ok(fresherScore.breakdown.experience >= 9); // Not zeroed out
-  assert.equal(expScore.profileTrack, "experienced");
-  assert.ok(expScore.breakdown.experience >= 12);
+  assert.equal(deriveProfileTrack(fresherRq), "fresher");
+  assert.equal(deriveProfileTrack(expRq), "experienced");
+  assert.equal(fresherRq.assessmentStatus, "completed");
+  assert.equal(expRq.assessmentStatus, "completed");
 });
 
 // ======================================================

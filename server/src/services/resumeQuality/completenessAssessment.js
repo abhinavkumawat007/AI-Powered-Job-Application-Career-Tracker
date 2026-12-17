@@ -9,7 +9,7 @@ const {
 /**
  * Evaluates Completeness and Organization (10 points).
  * Focuses on populated vs empty section stubs and logical grouping of content
- * without duplicating ATS Compatibility PDF/heading/contact deductions or penalizing page count.
+ * without duplicating Parse Readiness PDF/heading/contact deductions or penalizing page count.
  */
 const assessCompletenessAndOrganization = (parsedResume) => {
   const { parsedSections, sections, careerStage } = parsedResume;

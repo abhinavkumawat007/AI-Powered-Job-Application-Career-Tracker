@@ -73,12 +73,9 @@ function Dashboard() {
     (application) => application.status?.toLowerCase() === "offer"
   ).length;
 
-  const resumeScoreKey = user.id ? `resumeScore_${user.id}` : "resumeScore";
-  const resumeScore = Number(localStorage.getItem(resumeScoreKey) || 0);
   const assessmentSummary = readVersionedAssessmentSummary(user.id);
   const scoreDisplay = getDashboardScoreDisplay({
     summary: assessmentSummary,
-    legacyScore: resumeScore,
   });
 
   const notifications = [];
@@ -322,26 +319,16 @@ function Dashboard() {
         />
 
         <StatCard
-          title={
-            scoreDisplay.mode === "v1"
-              ? "Resume Assessment"
-              : scoreDisplay.mode === "legacy"
-                ? "Legacy Readiness"
-                : "Resume Score"
-          }
+          title="Resume Assessment"
           value={
             scoreDisplay.mode === "v1"
               ? `${scoreDisplay.atsDisplay} / ${scoreDisplay.qualityDisplay}`
-              : scoreDisplay.legacyScore !== null
-                ? `${scoreDisplay.legacyScore}%`
-                : "—"
+              : "—"
           }
           description={
             scoreDisplay.mode === "v1"
               ? `Parse Readiness (Beta) / Resume Quality${scoreDisplay.hasLegacyUnrangedV1 ? " (*re-analyze for range)" : ""}`
-              : scoreDisplay.mode === "legacy"
-                ? "Legacy readiness score (re-analyze for beta range)"
-                : "Analyze resume to score"
+              : "Analyze resume in Resume Studio"
           }
           trend={null}
           icon={FileText}
@@ -353,7 +340,6 @@ function Dashboard() {
         <ApplicationChart applications={applications} />
         <AIInsights
           applications={applications}
-          resumeScore={resumeScore}
           scoreDisplay={scoreDisplay}
         />
       </section>

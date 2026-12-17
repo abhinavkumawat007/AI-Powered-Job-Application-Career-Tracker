@@ -5,7 +5,12 @@ const {
   createQualityCheck,
 } = require("./resumeQualityConfig");
 const { SKILLS, extractSkills, displaySkills } = require("../../utils/skillUtils");
-const { stripBulletPrefix, segmentEntries } = require("./resumeContentParser");
+const {
+  stripBulletPrefix,
+  segmentEntries,
+  isTechStackLine,
+  entryHasRealContributionSentence,
+} = require("./resumeContentParser");
 
 const IMPLEMENTATION_VERB_REGEX =
   /\b(?:built|implemented|engineered|architected|designed|developed|integrated|deployed|configured|optimized|refactored|migrated|automated|tested|queried|containerized|secured|validated|structured|modeled|trained|evaluated|benchmarked|built\s+with)\b/i;
@@ -15,9 +20,6 @@ const CONTRIBUTION_OUTCOME_REGEX =
 
 const DETAILED_IMPL_DEPTH_REGEX =
   /\b(?:middleware|schemas?|index(?:es|ing)?|pipelines?|preprocessing|authentication|authorization|fallback|cach(?:e|ing)|webhooks?|rate[- ]?limit(?:ing)?|role[- ]based\s+access|containers?|migrations?|workflows?|production|distributed|regression\s+models?|automated\s+tests?|unit\s+tests?|integration\s+tests?|test\s+suites?|ci\/cd|r²|r\^?2|rmse|mae|mse|cross[- ]validation|hyperparameter)\b/i;
-
-const MENTION_TAG_LINE_REGEX =
-  /^(?:tech(?:nologies)?(?:\s+used)?|tech\s*stack|tools?|environment|stack|skills?\s*used)\s*:/i;
 
 const LEARNING_INTENT_REGEX =
   /\b(?:interested\s+in\s+learning|currently\s+learning|planning\s+to\s+learn|want\s+to\s+learn|eager\s+to\s+learn|looking\s+forward\s+to\s+learning|hope\s+to\s+learn|to\s+be\s+learned)\b/i;
@@ -31,38 +33,21 @@ const SKILL_EVIDENCE_RANK = {
   detailed_implementation: 5,
 };
 
-const isSubstantivePracticalEntry = (entry) => {
-  if (!entry || !Array.isArray(entry.lines)) return false;
-  const titleClean = stripBulletPrefix(entry.title || "").trim();
-  const descriptiveLines = entry.lines
-    .map(stripBulletPrefix)
-    .map((l) => l.trim())
-    .filter((l) => {
-      if (!l || l === titleClean) return false;
-      if (MENTION_TAG_LINE_REGEX.test(l)) return false;
-      if (LEARNING_INTENT_REGEX.test(l)) return false;
-      const words = l.split(/\s+/).filter(Boolean);
-      return (
-        words.length >= 5 &&
-        (IMPLEMENTATION_VERB_REGEX.test(l) ||
-          CONTRIBUTION_OUTCOME_REGEX.test(l) ||
-          words.length >= 7)
-      );
-    });
-  return descriptiveLines.length >= 1;
-};
+const isSubstantivePracticalEntry = (entry) => entryHasRealContributionSentence(entry);
 
 /**
  * Classifies one line (within an entry) for a single skill/clause into one of the
  * calibrated evidence tiers without allowing bare verb-only or artifact-only phrases
  * to reach clear_contribution (0.85x) or detailed_implementation (1.0x).
+ * Tech-stack lines (with or without a "Tech Stack:" label) earn skill credit ONLY when
+ * that project/entry also contains a real contribution sentence.
  */
 const classifyClauseLevel = (clauseText, { isTagLine = false, isSubstantiveEntry = false } = {}) => {
   const clean = stripBulletPrefix(clauseText || "").trim();
   if (!clean || LEARNING_INTENT_REGEX.test(clean)) return "unrelated_only";
 
   if (isTagLine) {
-    return isSubstantiveEntry ? "project_associated" : "mention_only";
+    return isSubstantiveEntry ? "project_associated" : "unrelated_only";
   }
 
   const words = clean.split(/\s+/).filter(Boolean);
@@ -113,8 +98,8 @@ const extractDeclaredSkillItems = (parsedResume) => {
   const { sections } = parsedResume;
   const candidateLines = [
     ...(sections.skills?.lines || []),
-    ...(sections.projects?.lines || []).filter((l) => MENTION_TAG_LINE_REGEX.test(l)),
-    ...(sections.experience?.lines || []).filter((l) => MENTION_TAG_LINE_REGEX.test(l)),
+    ...(sections.projects?.lines || []).filter((l) => isTechStackLine(l)),
+    ...(sections.experience?.lines || []).filter((l) => isTechStackLine(l)),
   ];
 
   const items = new Set();
@@ -183,11 +168,12 @@ const classifyCanonicalSkillEvidence = (parsedResume) => {
 
   for (const entry of entryBuckets) {
     const entryIsSubstantive = isSubstantivePracticalEntry(entry);
+    const entryTitle = entry.title || "";
     for (const rawLine of entry.lines || []) {
       const line = stripBulletPrefix(rawLine).trim();
       if (!line || LEARNING_INTENT_REGEX.test(line)) continue;
 
-      const isTagLine = MENTION_TAG_LINE_REGEX.test(line);
+      const isTagLine = isTechStackLine(line, { entryTitle });
       const clauses = isTagLine
         ? [line]
         : line.split(/;\s+|\b(?:whereas|separately)\b/i).map((c) => c.trim()).filter(Boolean);

@@ -1140,7 +1140,7 @@ const aggregateCompatibilityChecks = ({
 
   return {
     version: ENGINE_VERSION,
-    scoreType: "ATS Compatibility Score",
+    scoreType: "Parse Readiness Score",
     displayName: "Parse Readiness (Beta)",
     isBetaHeuristic: transparency.isBetaHeuristic,
     heuristicDisclosure: transparency.heuristicDisclosure,

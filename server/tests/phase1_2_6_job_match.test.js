@@ -110,7 +110,7 @@ Developer | AppCorp | Jan 2024 - Present
 - Built production REST APIs with Node.js and PostgreSQL queries.
 PROJECTS
 Utility Script | 2024
-- Tech stack: Redis
+- Mentioned Redis briefly.
 - Interested in learning Python and currently planning to learn MongoDB in the future.
 TECHNICAL SKILLS
 Docker, Kubernetes

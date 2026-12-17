@@ -3,6 +3,7 @@ const {
   REQ_STATUS,
   roundTwo,
 } = require("./jobMatchConfig");
+const { analyzeLineDates } = require("../ats/dateRecognitionService");
 
 const LEVEL_RANK = {
   associate_diploma: 1,
@@ -26,22 +27,42 @@ const CERTIFICATION_MATCH_PATTERNS = {
 const EXPLICIT_NO_CERTS_REGEX =
   /\b(?:no\s+certifications?(?:\s+held)?|certifications?\s*:\s*none|none\s+earned)\b/i;
 
+const DEGREE_PATTERNS = [
+  { level: "phd", regex: /\b(?:ph\.?\s?d|doctorate)\b/i },
+  {
+    level: "master",
+    regex: /\b(?:m\.?\s?tech|m\.?\s?e\.?|m\.?\s?sc|m\.?\s?c\.?a|m\.?\s?s\.?|m\.?\s?b\.?a|master(?:'s)?)\b/i,
+  },
+  {
+    level: "bachelor",
+    regex: /\b(?:b\.?\s?tech|b\.?\s?e\.?|b\.?\s?sc|b\.?\s?c\.?a|b\.?\s?a\.?|b\.?\s?com|bachelor(?:'s)?)\b/i,
+  },
+  {
+    level: "associate_diploma",
+    regex: /\b(?:diploma|polytechnic|associate\s+degree|bootcamp)\b/i,
+  },
+];
+
+const EXPECTED_EDUCATION_CUE_REGEX =
+  /\b(?:expected|anticipated|pursuing|graduating|ongoing|present|current|till\s+date)\b/i;
+
 /**
  * Extracts highest completed vs expected degree info cleanly, preserving specializations
  * (e.g. "B.Tech Computer Science with Data Science specialization" => computer_science + data_science).
+ * Any qualification dated strictly after `now` (or marked expected/pursuing/present) is NEVER classified as completed.
  */
-const parseCandidateEducation = (parsedResume) => {
-  const eduText = (parsedResume.sections?.education?.lines || []).join("\n");
+const parseCandidateEducation = (parsedResume, { now = new Date() } = {}) => {
+  const eduLines = parsedResume.sections?.education?.lines || [];
+  const headerLines = parsedResume.sections?.header?.lines || [];
+  const eduText = eduLines.join("\n");
   const fullText = eduText || parsedResume.text;
 
   let level = null;
-  if (/\b(?:ph\.?\s?d|doctorate)\b/i.test(fullText)) level = "phd";
-  else if (/\b(?:m\.?\s?tech|m\.?\s?e\.?|m\.?\s?sc|m\.?\s?c\.?a|m\.?\s?s\.?|m\.?\s?b\.?a|master(?:'s)?)\b/i.test(fullText)) {
-    level = "master";
-  } else if (/\b(?:b\.?\s?tech|b\.?\s?e\.?|b\.?\s?sc|b\.?\s?c\.?a|b\.?\s?a\.?|b\.?\s?com|bachelor(?:'s)?)\b/i.test(fullText)) {
-    level = "bachelor";
-  } else if (/\b(?:diploma|polytechnic|associate\s+degree|bootcamp)\b/i.test(fullText)) {
-    level = "associate_diploma";
+  for (const spec of DEGREE_PATTERNS) {
+    if (spec.regex.test(fullText)) {
+      level = spec.level;
+      break;
+    }
   }
 
   const fields = [];
@@ -58,18 +79,72 @@ const parseCandidateEducation = (parsedResume) => {
     fields.push("engineering_stem");
   }
 
-  const isExpectedFuture =
+  // Inspect degree-level lines and adjacent entry lines inside Education (or header if no Education block)
+  const scopeLines = eduLines.length > 0 ? eduLines : headerLines;
+  const highestLevelPattern = level
+    ? DEGREE_PATTERNS.find((d) => d.level === level)?.regex
+    : null;
+
+  let degreeBlockHasFutureDate = false;
+  let degreeBlockHasPastCompletedDate = false;
+  let degreeBlockHasExpectedCue = false;
+
+  for (let i = 0; i < scopeLines.length; i++) {
+    if (!highestLevelPattern || !highestLevelPattern.test(scopeLines[i])) continue;
+    // Pair the degree line with its immediate institution/date header line (previous or same line) and score line
+    const windowLines = [
+      i > 0 ? scopeLines[i - 1] : "",
+      scopeLines[i],
+      i + 1 < scopeLines.length && !DEGREE_PATTERNS.some((d) => d.regex.test(scopeLines[i + 1]))
+        ? scopeLines[i + 1]
+        : "",
+    ].filter(Boolean);
+
+    let blockFuture = false;
+    let blockDatedPast = false;
+    let blockCue = false;
+
+    for (const wLine of windowLines) {
+      if (EXPECTED_EDUCATION_CUE_REGEX.test(wLine)) blockCue = true;
+      const dRes = analyzeLineDates(wLine, now);
+      if (dRes.hasFutureDate || dRes.presentCount > 0) {
+        blockFuture = true;
+      } else if (dRes.recognized.length > 0) {
+        blockDatedPast = true;
+      }
+    }
+
+    if (blockFuture || blockCue) {
+      degreeBlockHasFutureDate = degreeBlockHasFutureDate || blockFuture;
+      degreeBlockHasExpectedCue = degreeBlockHasExpectedCue || blockCue;
+    } else if (blockDatedPast) {
+      degreeBlockHasPastCompletedDate = true;
+    }
+  }
+
+  const fallbackHasFuture =
     Number(parsedResume.dateSignals?.expectedGraduationCount || 0) > 0 ||
-    /\b(?:expected|pursuing|graduating)\b/i.test(eduText);
+    analyzeLineDates(eduText, now).hasFutureDate ||
+    EXPECTED_EDUCATION_CUE_REGEX.test(eduText);
+
+  const isExpectedFuture = degreeBlockHasPastCompletedDate
+    ? false
+    : Boolean(
+        degreeBlockHasFutureDate ||
+          degreeBlockHasExpectedCue ||
+          (!highestLevelPattern && fallbackHasFuture) ||
+          (highestLevelPattern && !degreeBlockHasPastCompletedDate && fallbackHasFuture)
+      );
 
   const hasExplicitNoCerts = EXPLICIT_NO_CERTS_REGEX.test(parsedResume.text);
 
   return {
-    hasEducationSection: (parsedResume.sections?.education?.lines || []).length > 0,
+    hasEducationSection: eduLines.length > 0,
     level,
     rank: level ? LEVEL_RANK[level] : 0,
     fields: [...new Set(fields)],
     isExpectedFuture,
+    isCompleted: Boolean(level) && !isExpectedFuture,
     hasExplicitNoCerts,
   };
 };
@@ -77,9 +152,14 @@ const parseCandidateEducation = (parsedResume) => {
 /**
  * Evaluates Education & Qualifications (10 pts: 7 degree/pathway + 3 certifications).
  */
-const matchQualifications = (parsedResume, parsedJd, durationSummary) => {
+const matchQualifications = (
+  parsedResume,
+  parsedJd,
+  durationSummary,
+  { now = new Date() } = {}
+) => {
   const { degreeRequirement, certifications } = parsedJd.qualificationExpectation;
-  const candidateEdu = parseCandidateEducation(parsedResume);
+  const candidateEdu = parseCandidateEducation(parsedResume, { now });
 
   // 1. edu_degree_pathway (7 pts)
   let degreeCriterion;
