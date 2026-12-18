@@ -18,6 +18,7 @@ const ALLOWED_CORS_HEADERS = Object.freeze([
   "Content-Type",
   "Authorization",
   "x-timezone",
+  "Idempotency-Key",
 ]);
 
 /**

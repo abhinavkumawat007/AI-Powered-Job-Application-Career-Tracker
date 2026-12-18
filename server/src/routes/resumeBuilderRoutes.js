@@ -1,14 +1,30 @@
 const express = require("express");
 const protect = require("../middlewares/authMiddleware");
+const upload = require("../middlewares/uploadMiddleware");
 const { createResumeBuilderController } = require("../controllers/resumeBuilderController");
+const { createResumeImportController } = require("../controllers/resumeImportController");
 
 const RESUME_JSON_LIMIT = "256kb";
 
-const createResumeBuilderRouter = ({ ResumeModel, authMiddleware = protect } = {}) => {
+const createResumeBuilderRouter = ({
+  ResumeModel,
+  authMiddleware = protect,
+  uploadMiddleware = upload,
+  extractPdfFn,
+} = {}) => {
   const router = express.Router();
   const controller = createResumeBuilderController({ ResumeModel });
+  const importController = createResumeImportController({ extractPdfFn });
 
   router.use(authMiddleware);
+
+  // Mount multipart PDF import preview BEFORE express.json() and BEFORE parameterized /:id routes
+  router.post(
+    "/import/preview",
+    uploadMiddleware.single("resume"),
+    importController.previewResumeImport
+  );
+
   router.use(express.json({ limit: RESUME_JSON_LIMIT }));
 
   router.post("/", controller.createResume);

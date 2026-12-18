@@ -808,6 +808,7 @@ const assessReadingOrderAndLayout = ({ extraction, sectionParse }) => {
 module.exports = {
   assessReadingOrderAndLayout,
   groupPageItemsIntoLines,
+  markRunningHeadersAndFooters,
   analyzeCoordinateReadingOrder,
   assessTextOverlap,
   assessPositioningAndBoundaryIntegrity,

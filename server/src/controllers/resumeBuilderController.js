@@ -48,17 +48,46 @@ const handleResumeError = (res, error, context) => {
   });
 };
 
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{8,80}$/;
+
 const createResumeBuilderController = ({ ResumeModel = Resume } = {}) => {
   const createResume = async (req, res) => {
     try {
-      const resume = await createResumeDraft({
+      const rawKey =
+        typeof req.get === "function"
+          ? req.get("Idempotency-Key")
+          : req.headers?.["idempotency-key"];
+      let idempotencyKey = null;
+      if (rawKey !== undefined && rawKey !== null && String(rawKey).trim() !== "") {
+        const cleanKey = String(rawKey).trim();
+        if (!IDEMPOTENCY_KEY_REGEX.test(cleanKey)) {
+          return res.status(400).json({
+            success: false,
+            code: "INVALID_IDEMPOTENCY_KEY",
+            message: "Invalid Idempotency-Key header format.",
+          });
+        }
+        idempotencyKey = cleanKey;
+      }
+
+      const result = await createResumeDraft({
         userId: req.user._id,
         body: req.body,
+        idempotencyKey,
         ResumeModel,
       });
+
+      if (result.idempotentReplay) {
+        return res.status(200).json({
+          success: true,
+          resume: result.resume,
+          idempotentReplay: true,
+        });
+      }
+
       return res.status(201).json({
         success: true,
-        resume,
+        resume: result.resume,
       });
     } catch (error) {
       return handleResumeError(res, error, "create");

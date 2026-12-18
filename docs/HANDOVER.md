@@ -556,4 +556,8 @@
 - Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **36/36 passing**, ESLint (`0` errors), Vite `v8.4.4` build passing with preserved lazy PDFKit/font splitting.
 - Cross-stack integration & parity tests (`node --test tests/integration/phase2_*.test.js`): **2/2 passing**.
 - Chrome CDP passed on `1440px` & `390px` (Light & Dark themes) using real PDF generation and real backend deterministic scoring (`0` downloads, `0` unconsented AI/upload calls, `0` Dashboard `localStorage` writes, `0` console errors, `0` horizontal overflow).
-- Next Milestone: **Phase 2.8 — Existing Resume Import**.
+- Phase 2.8 (**Existing Resume Import**) implemented on `feature/resume-builder`:
+  - Deterministic PDF import preview (`POST /api/resumes/import/preview`) + atomic `Idempotency-Key` support on `POST /api/resumes` (AI `/import/assist`, OCR, DOCX deferred).
+  - Review modal (`ResumeImportModal.jsx`, `resumeImportState.js`) reusing existing section editors with unmapped block resolution, partial/unmapped acknowledgements, zero AI calls inside review, uncertain-create recovery, and `sessionEpoch` isolation.
+  - Verified: `111/111` backend tests, `38/38` frontend tests, `3/3` integration tests, ESLint clean, Vite build clean, Chrome CDP verified across Light/Dark desktop & mobile.
+- Next Milestone: **Phase 2.9 — Saved Resume Management, Duplication and Autosave**.

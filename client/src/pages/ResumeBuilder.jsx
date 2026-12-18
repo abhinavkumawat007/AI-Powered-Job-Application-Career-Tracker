@@ -41,6 +41,7 @@ import {
 } from "../lib/resumeAiImprove";
 
 import ResumeDraftList from "../components/resumeBuilder/ResumeDraftList";
+import ResumeImportModal from "../components/resumeBuilder/ResumeImportModal";
 import AiImproveModal from "../components/resumeBuilder/AiImproveModal";
 import ResumeEditorToolbar from "../components/resumeBuilder/ResumeEditorToolbar";
 import ResumeSectionNav from "../components/resumeBuilder/ResumeSectionNav";
@@ -78,7 +79,9 @@ function ResumeBuilder() {
     undefined,
     createInitialEditorState
   );
-  const { getSessionEpoch, registerAbortCallback } = useResumeSession();
+  const { sessionEpoch, getSessionEpoch, registerAbortCallback } = useResumeSession();
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const importButtonRef = useRef(null);
 
   const [sectionManagerOpen, setSectionManagerOpen] = useState(false);
   const [designDrawerOpen, setDesignDrawerOpen] = useState(false);
@@ -838,6 +841,7 @@ function ResumeBuilder() {
     setResumeAnalysisStatus({ loading: false, error: "" });
     setJobMatchStatus({ loading: false, error: "" });
     if (clearAllState) {
+      setImportModalOpen(false);
       setAnalysisDrawerOpen(false);
       setAssessmentsByResumeId({});
       setJdTextByResumeId({});
@@ -1519,6 +1523,8 @@ function ResumeBuilder() {
           creating={state.creating}
           deletingId={state.deletingId}
           onCreateDraft={handleCreateDraft}
+          onOpenImportModal={() => setImportModalOpen(true)}
+          importButtonRef={importButtonRef}
           onOpenResume={handleOpenResume}
           onRequestDelete={(resume) =>
             setConfirmTarget({
@@ -1542,6 +1548,21 @@ function ResumeBuilder() {
           busy={Boolean(state.deletingId)}
           onCancel={() => setConfirmTarget(null)}
           onConfirm={handleDeleteDraftConfirm}
+        />
+
+        <ResumeImportModal
+          key={sessionEpoch}
+          open={importModalOpen}
+          getSessionEpoch={getSessionEpoch}
+          returnFocusRef={importButtonRef}
+          onClose={() => setImportModalOpen(false)}
+          onRefreshList={() => fetchSavedResumes({ page: 1, append: false, silent: true })}
+          onCreatedResume={(resume) => {
+            setImportModalOpen(false);
+            activeResumeIdRef.current = resume._id || null;
+            dispatch({ type: "OPEN_SUCCESS", resume });
+            fetchSavedResumes({ page: 1, append: false, silent: true });
+          }}
         />
       </>
     );

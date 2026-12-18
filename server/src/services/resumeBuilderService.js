@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const Resume = require("../models/Resume");
 const {
   RESUME_SCHEMA_VERSION,
@@ -7,6 +8,7 @@ const {
   createDefaultTemplateSettings,
 } = require("../config/resumeTemplateConfig");
 const {
+  ResumeValidationError,
   buildValidatedCreatePayload,
   parseAndValidatePatchRequest,
   mergeAndValidateResumePatch,
@@ -123,18 +125,86 @@ const serializeResumeFull = (rawDoc) => {
   };
 };
 
+const canonicalJsonStringify = (value) => {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJsonStringify(item)).join(",")}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort();
+  return `{${keys
+    .map((k) => `${JSON.stringify(k)}:${canonicalJsonStringify(value[k])}`)
+    .join(",")}}`;
+};
+
+const computeCreatePayloadHash = (validatedPayload) => {
+  // Exclude ephemeral generated IDs only? No: frontend creates deterministic payload once per retry!
+  return crypto
+    .createHash("sha256")
+    .update(canonicalJsonStringify(validatedPayload))
+    .digest("hex");
+};
+
 const createResumeDraft = async ({
   userId,
   body,
+  idempotencyKey = null,
   ResumeModel = Resume,
   now = new Date(),
 }) => {
   const validated = buildValidatedCreatePayload(body, { now });
-  const created = await ResumeModel.create({
-    ...validated,
-    user: userId,
-  });
-  return serializeResumeFull(created);
+
+  if (!idempotencyKey) {
+    const created = await ResumeModel.create({
+      ...validated,
+      user: userId,
+    });
+    return {
+      resume: serializeResumeFull(created),
+      idempotentReplay: false,
+    };
+  }
+
+  const payloadHash = computeCreatePayloadHash(validated);
+  try {
+    const created = await ResumeModel.create({
+      ...validated,
+      user: userId,
+      importIdempotencyKey: idempotencyKey,
+      importPayloadHash: payloadHash,
+    });
+    return {
+      resume: serializeResumeFull(created),
+      idempotentReplay: false,
+    };
+  } catch (error) {
+    if (error?.code === 11000) {
+      const existing = await ResumeModel.findOne({
+        user: userId,
+        importIdempotencyKey: idempotencyKey,
+      }).lean();
+
+      if (existing) {
+        if (existing.importPayloadHash !== payloadHash) {
+          throw new ResumeValidationError(
+            "Idempotency-Key was already used for a different resume payload.",
+            {
+              statusCode: 409,
+              code: "IDEMPOTENCY_KEY_CONFLICT",
+            }
+          );
+        }
+        return {
+          resume: serializeResumeFull(existing),
+          idempotentReplay: true,
+        };
+      }
+    }
+    throw error;
+  }
 };
 
 const listUserResumes = async ({

@@ -312,6 +312,16 @@ const resumeSchema = new mongoose.Schema(
       type: templateSettingsSchema,
       default: createDefaultTemplateSettings,
     },
+    importIdempotencyKey: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
+    importPayloadHash: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+    },
   },
   {
     timestamps: true,
@@ -321,5 +331,12 @@ const resumeSchema = new mongoose.Schema(
 );
 
 resumeSchema.index({ user: 1, updatedAt: -1, _id: -1 });
+resumeSchema.index(
+  { user: 1, importIdempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { importIdempotencyKey: { $type: "string" } },
+  }
+);
 
 module.exports = mongoose.model("Resume", resumeSchema);

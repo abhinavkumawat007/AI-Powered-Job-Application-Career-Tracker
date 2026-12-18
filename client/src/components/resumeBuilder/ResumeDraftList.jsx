@@ -1,5 +1,6 @@
 import {
   FilePenLine,
+  FileUp,
   FolderOpen,
   Loader2,
   Plus,
@@ -31,6 +32,8 @@ function ResumeDraftList({
   creating,
   deletingId,
   onCreateDraft,
+  onOpenImportModal,
+  importButtonRef,
   onOpenResume,
   onRequestDelete,
   onRetryList,
@@ -65,6 +68,19 @@ function ResumeDraftList({
             <RefreshCw size={15} className={loadingList ? "animate-spin" : ""} />
             Refresh
           </button>
+
+          {typeof onOpenImportModal === "function" && (
+            <button
+              ref={importButtonRef}
+              type="button"
+              onClick={onOpenImportModal}
+              disabled={creating || loadingResume}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-2.5 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <FileUp size={16} />
+              Import PDF
+            </button>
+          )}
 
           <button
             type="button"

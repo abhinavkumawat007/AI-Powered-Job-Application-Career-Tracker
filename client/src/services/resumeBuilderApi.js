@@ -8,8 +8,21 @@ export async function listResumes({ page = 1, limit = 20, signal } = {}) {
   return response.data;
 }
 
-export async function createResume(payload = {}, { signal } = {}) {
-  const response = await api.post("/api/resumes", payload, { signal });
+export async function createResume(
+  payload = {},
+  { signal, idempotencyKey = null } = {}
+) {
+  const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
+  const response = await api.post("/api/resumes", payload, { signal, headers });
+  return response.data;
+}
+
+export async function previewResumeImport(file, { signal } = {}) {
+  const formData = new FormData();
+  formData.append("resume", file);
+  const response = await api.post("/api/resumes/import/preview", formData, {
+    signal,
+  });
   return response.data;
 }
 

@@ -559,6 +559,7 @@ const extractContactSignals = ({
 module.exports = {
   extractContactSignals,
   extractPhoneCandidates,
+  normalizeContactUnicode,
   isSyntacticallyValidUrl,
   parseAndValidateUrl,
   classifyHttpUrl,

@@ -30,6 +30,8 @@ const PROTECTED_ROOT_FIELDS = new Set([
   "schemaVersion",
   "createdAt",
   "updatedAt",
+  "importIdempotencyKey",
+  "importPayloadHash",
   "__v",
 ]);
 
