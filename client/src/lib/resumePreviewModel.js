@@ -159,6 +159,24 @@ export function resolvePageAndStyleSettings(rawSettings = {}) {
 }
 
 /**
+ * Computes true Fit-to-Width scale strictly from available inner container width
+ * and page width without an artificial clamp floor. Returns null on zero/invalid widths.
+ */
+export function computeFitScale(availableWidthPx, pageWidthPx) {
+  if (
+    typeof availableWidthPx !== "number" ||
+    !Number.isFinite(availableWidthPx) ||
+    availableWidthPx <= 0 ||
+    typeof pageWidthPx !== "number" ||
+    !Number.isFinite(pageWidthPx) ||
+    pageWidthPx <= 0
+  ) {
+    return null;
+  }
+  return Math.min(1, availableWidthPx / pageWidthPx);
+}
+
+/**
  * Estimates page count from unscaled document flow height (excluding top/bottom margins)
  * against the usable printable height of one page. Independent of zoom level.
  */

@@ -66,3 +66,31 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  pdf_integration:
+    name: Cross-Stack PDF Extraction Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Install frontend dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Run Phase 2.5 PDF extraction round-trip tests
+        run: node --test tests/integration/phase2_5_pdf_roundtrip.test.js

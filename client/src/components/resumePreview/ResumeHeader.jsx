@@ -53,7 +53,7 @@ function ResumeHeader({ header, fontSizePx }) {
             flexWrap: "wrap",
             justifyContent: "center",
             alignItems: "center",
-            gap: "4px 10px",
+            gap: "3px 14px",
             fontSize: `${contactFontSize}px`,
             lineHeight: 1.35,
             color: "#000000",
@@ -65,16 +65,10 @@ function ResumeHeader({ header, fontSizePx }) {
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: "10px",
                 maxWidth: "100%",
                 overflowWrap: "anywhere",
               }}
             >
-              {idx > 0 && (
-                <span aria-hidden="true" style={{ color: "#52525b" }}>
-                  |
-                </span>
-              )}
               {item.isClickable && item.href ? (
                 <a
                   href={item.href}

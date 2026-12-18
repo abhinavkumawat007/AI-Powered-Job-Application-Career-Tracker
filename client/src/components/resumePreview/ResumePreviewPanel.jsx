@@ -3,13 +3,14 @@ import { Info } from "lucide-react";
 import {
   buildResumePreviewModel,
   calculateEstimatedPageCount,
+  computeFitScale,
 } from "../../lib/resumePreviewModel";
 import ResumePreviewToolbar from "./ResumePreviewToolbar";
 import ResumeDocument from "./ResumeDocument";
 
 function ResumePreviewPanel({ draft, isSplitMode = false }) {
   const [zoomMode, setZoomMode] = useState("fit");
-  const [stageWidth, setStageWidth] = useState(0);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const [unscaledFlowHeight, setUnscaledFlowHeight] = useState(0);
 
   const stageRef = useRef(null);
@@ -18,20 +19,35 @@ function ResumePreviewPanel({ draft, isSplitMode = false }) {
   const model = useMemo(() => buildResumePreviewModel(draft), [draft]);
   const { pageSpec, marginsPx, usableHeightPx } = model.settings;
 
-  // Observe available stage width for Fit-to-Width calculation
+  // Observe available inner stage width (clientWidth minus computed padding) cleanly
   useEffect(() => {
     const el = stageRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    if (!el) return undefined;
 
     const updateWidth = () => {
-      const rectWidth = el.clientWidth;
-      if (rectWidth > 0) setStageWidth(rectWidth);
+      const cw = el.clientWidth;
+      if (cw <= 0) return;
+      const computed =
+        typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+          ? window.getComputedStyle(el)
+          : null;
+      const padLeft = computed ? parseFloat(computed.paddingLeft) || 0 : 0;
+      const padRight = computed ? parseFloat(computed.paddingRight) || 0 : 0;
+      const inner = Math.max(0, cw - padLeft - padRight - 2);
+      if (inner > 0) setAvailableWidth(inner);
     };
     updateWidth();
 
-    const observer = new ResizeObserver(() => updateWidth());
-    observer.observe(el);
-    return () => observer.disconnect();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => updateWidth())
+        : null;
+    observer?.observe(el);
+    window.addEventListener("resize", updateWidth);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateWidth);
+    };
   }, []);
 
   // Observe unscaled inner document content flow height cleanly (independent of zoom)
@@ -50,11 +66,8 @@ function ResumePreviewPanel({ draft, isSplitMode = false }) {
     return () => observer.disconnect();
   }, [model]);
 
-  const fitScale = useMemo(() => {
-    if (!stageWidth || stageWidth <= 40) return 0.65;
-    const available = Math.max(220, stageWidth - 28);
-    return Math.min(1, Math.max(0.32, available / pageSpec.widthPx));
-  }, [stageWidth, pageSpec.widthPx]);
+  const computedFit = computeFitScale(availableWidth, pageSpec.widthPx);
+  const fitScale = computedFit !== null ? computedFit : 0.65;
 
   const effectiveScale = zoomMode === "fit" ? fitScale : Number(zoomMode) || 1;
 
@@ -68,7 +81,10 @@ function ResumePreviewPanel({ draft, isSplitMode = false }) {
     marginsPx.top + marginsPx.bottom + Math.max(unscaledFlowHeight, estimatedPages * usableHeightPx)
   );
 
-  const scaledWidthPx = Math.ceil(pageSpec.widthPx * effectiveScale);
+  const scaledWidthPx =
+    zoomMode === "fit"
+      ? Math.floor(pageSpec.widthPx * effectiveScale)
+      : Math.ceil(pageSpec.widthPx * effectiveScale);
   const scaledHeightPx = Math.ceil(unscaledPaperHeight * effectiveScale);
 
   return (
@@ -95,7 +111,13 @@ function ResumePreviewPanel({ draft, isSplitMode = false }) {
         ref={stageRef}
         data-testid="resume-preview-stage"
         className={`min-w-0 p-3 sm:p-4 ${
-          isSplitMode ? "overflow-auto xl:max-h-[calc(100dvh-10.5rem)]" : "overflow-x-auto"
+          zoomMode === "fit"
+            ? isSplitMode
+              ? "overflow-x-hidden overflow-y-auto xl:max-h-[calc(100dvh-10.5rem)]"
+              : "overflow-x-hidden"
+            : isSplitMode
+              ? "overflow-auto xl:max-h-[calc(100dvh-10.5rem)]"
+              : "overflow-x-auto"
         }`}
         style={{ backgroundColor: "var(--surface-subtle)" }}
       >

@@ -3,12 +3,15 @@ import {
   ArrowLeft,
   CheckCircle2,
   Columns2,
+  Download,
   Eye,
   FilePenLine,
   Loader2,
+  Palette,
   RefreshCw,
   Save,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import { RESUME_LIMITS } from "../../lib/resumeTemplateSchema";
 
@@ -24,11 +27,18 @@ function ResumeEditorToolbar({
   titleError,
   viewMode,
   canSplit,
+  designDrawerOpen,
+  designButtonRef,
+  exportingPdf,
+  pdfFeedback,
   onChangeViewMode,
   onTitleChange,
   onSave,
+  onDownloadPdf,
+  onDismissPdfFeedback,
   onBackToList,
   onOpenSectionManager,
+  onToggleDesignDrawer,
   onCheckServerRevision,
   onOpenConflictModal,
 }) {
@@ -81,41 +91,64 @@ function ResumeEditorToolbar({
   }
 
   return (
-    <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow-sm)]">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <button
-            type="button"
-            onClick={onBackToList}
-            aria-label="Back to saved resumes"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-          >
-            <ArrowLeft size={15} />
-            <span className="hidden sm:inline">Drafts</span>
-          </button>
+    <div className="space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-[var(--shadow-sm)] sm:p-4">
+      {/* Row 1: Drafts back + Title + Subtle revision + Pinned Save button */}
+      <div className="flex items-center gap-2 sm:gap-3">
+        <button
+          type="button"
+          onClick={onBackToList}
+          aria-label="Back to saved resumes"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-3"
+        >
+          <ArrowLeft size={15} />
+          <span className="hidden sm:inline">Drafts</span>
+        </button>
 
-          <div className="min-w-0 flex-1">
-            <label htmlFor="resume-title-input" className="sr-only">
-              Resume title
-            </label>
-            <input
-              id="resume-title-input"
-              type="text"
-              value={title}
-              maxLength={RESUME_LIMITS.title}
-              onChange={(e) => onTitleChange(e.target.value)}
-              placeholder="Untitled Resume"
-              className="w-full rounded-xl border border-transparent bg-transparent px-2.5 py-1.5 text-lg font-semibold tracking-tight text-[var(--text-primary)] transition hover:border-[var(--border)] focus:border-[var(--border-strong)] focus:bg-[var(--surface-subtle)] focus:outline-none"
-            />
-            {titleError && (
-              <p className="mt-1 px-2.5 text-xs text-[var(--error)]">
-                {titleError}
-              </p>
-            )}
-          </div>
+        <div className="min-w-0 flex-1">
+          <label htmlFor="resume-title-input" className="sr-only">
+            Resume title
+          </label>
+          <input
+            id="resume-title-input"
+            type="text"
+            value={title}
+            maxLength={RESUME_LIMITS.title}
+            onChange={(e) => onTitleChange(e.target.value)}
+            placeholder="Untitled Resume"
+            className="w-full rounded-xl border border-transparent bg-transparent px-2 py-1 text-base font-semibold tracking-tight text-[var(--text-primary)] transition hover:border-[var(--border)] focus:border-[var(--border-strong)] focus:bg-[var(--surface-subtle)] focus:outline-none sm:px-2.5 sm:py-1.5 sm:text-lg"
+          />
+          {titleError && (
+            <p className="mt-0.5 px-2 text-xs text-[var(--error)]">
+              {titleError}
+            </p>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <span
+          title={`Current server revision: ${revision}`}
+          className="hidden shrink-0 text-[11px] font-medium text-[var(--text-muted)] sm:inline"
+        >
+          v{revision}
+        </span>
+
+        <button
+          type="button"
+          onClick={onSave}
+          disabled={saving}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--cta-bg)] px-3.5 py-2 text-xs font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60 sm:px-4 sm:text-sm"
+        >
+          {saving ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : (
+            <Save size={14} />
+          )}
+          {saving ? "Saving..." : "Save"}
+        </button>
+      </div>
+
+      {/* Row 2: View mode switch, Save status + subtle mobile rev, Sections & Design controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
             aria-label="Workspace view mode"
@@ -125,7 +158,7 @@ function ResumeEditorToolbar({
               type="button"
               aria-pressed={viewMode === "editor"}
               onClick={() => onChangeViewMode("editor")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                 viewMode === "editor"
                   ? "bg-[var(--cta-bg)] text-[var(--cta-fg)] shadow-[var(--shadow-sm)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -140,7 +173,7 @@ function ResumeEditorToolbar({
                 type="button"
                 aria-pressed={viewMode === "split"}
                 onClick={() => onChangeViewMode("split")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                   viewMode === "split"
                     ? "bg-[var(--cta-bg)] text-[var(--cta-fg)] shadow-[var(--shadow-sm)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -155,7 +188,7 @@ function ResumeEditorToolbar({
               type="button"
               aria-pressed={viewMode === "preview"}
               onClick={() => onChangeViewMode("preview")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                 viewMode === "preview"
                   ? "bg-[var(--cta-bg)] text-[var(--cta-fg)] shadow-[var(--shadow-sm)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -168,34 +201,74 @@ function ResumeEditorToolbar({
 
           {statusBadge}
 
-          <span className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
-            Rev {revision}
+          <span className="text-[11px] text-[var(--text-muted)] sm:hidden">
+            v{revision}
           </span>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onOpenSectionManager}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
           >
-            <SlidersHorizontal size={15} />
-            Manage Sections
+            <SlidersHorizontal size={14} />
+            Sections
+          </button>
+
+          <button
+            ref={designButtonRef}
+            type="button"
+            aria-expanded={Boolean(designDrawerOpen)}
+            onClick={onToggleDesignDrawer}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              designDrawerOpen
+                ? "border-[var(--cta-bg)] bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+            }`}
+          >
+            <Palette size={14} />
+            Design
           </button>
 
           <button
             type="button"
-            onClick={onSave}
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-xl bg-[var(--cta-bg)] px-4 py-2 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+            onClick={onDownloadPdf}
+            disabled={Boolean(exportingPdf)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {saving ? (
-              <Loader2 size={15} className="animate-spin" />
+            {exportingPdf ? (
+              <Loader2 size={14} className="animate-spin" />
             ) : (
-              <Save size={15} />
+              <Download size={14} />
             )}
-            {saving ? "Saving..." : "Save"}
+            {exportingPdf ? "Generating PDF..." : "Download PDF"}
           </button>
         </div>
       </div>
+
+      {pdfFeedback && (
+        <div
+          role={pdfFeedback.type === "error" ? "alert" : "status"}
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm ${
+            pdfFeedback.type === "error"
+              ? "border-red-500/25 bg-[var(--error-soft)] text-[var(--error)]"
+              : "border-emerald-500/30 bg-[var(--success-soft)] text-[var(--success)]"
+          }`}
+        >
+          <span>{pdfFeedback.message}</span>
+          {typeof onDismissPdfFeedback === "function" && (
+            <button
+              type="button"
+              onClick={onDismissPdfFeedback}
+              aria-label="Dismiss PDF status message"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-75 hover:opacity-100"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
 
       {(saveError || uncertainSave) && (
         <div

@@ -25,7 +25,7 @@ function ResumePreviewToolbar({
             {pageSpec?.key || "A4"}
           </span>
           <span
-            title="Estimated from unscaled content height against usable page height after margins. Exact PDF page breaks are finalized in Phase 2.5."
+            title="Estimated from content height against printable page height after margins. Exact page breaks are determined on PDF export."
             className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
           >
             Est. {estimatedPages} {estimatedPages === 1 ? "page" : "pages"} (approx.)
@@ -59,7 +59,7 @@ function ResumePreviewToolbar({
       </div>
 
       <p className="text-[11px] text-[var(--text-muted)]">
-        Fixed single-column black-on-white presentation · Helvetica stack (browser fallback); approximate pagination only until Phase 2.5 PDF export.
+        Single-column ATS layout · Page breaks are approximate until exported to PDF.
       </p>
     </div>
   );

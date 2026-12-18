@@ -64,10 +64,41 @@ const extractSourceNumbers = (sourceText) => {
 };
 
 /**
+ * Extracts exact (number, unitCategory) pairs so numbers with incompatible units
+ * (e.g. "15ms" rewritten as "15%") are caught even when the scalar digit matches.
+ */
+const extractSourceNumberUnits = (sourceText) => {
+  const text = String(sourceText || "");
+  const percentages = new Set();
+  const unitPairs = new Set();
+
+  let m;
+  const pctRegex = /\b(\d+(?:,\d{3})*(?:\.\d+)?)%/g;
+  while ((m = pctRegex.exec(text)) !== null) {
+    percentages.add(m[1].replace(/,/g, ""));
+  }
+
+  const unitRegex =
+    /\b(\d+(?:,\d{3})*(?:\.\d+)?)\+?\s*(records|users|requests|clients|customers|transactions|rows|items|ms|seconds|sec|minutes|hours|days|projects|years|x)\b/gi;
+  while ((m = unitRegex.exec(text)) !== null) {
+    const num = m[1].replace(/,/g, "");
+    const unit = m[2].toLowerCase().replace(/^sec$/, "seconds");
+    unitPairs.add(`${num}|${unit}`);
+  }
+
+  return { percentages, unitPairs };
+};
+
+/**
  * Replaces ungrounded numeric percentages and scale quantities (not present in
  * source text and not already bracketed) with explicit placeholders.
  */
-const sanitizeUnsupportedMetrics = (text, sourceNumbers, warnings = []) => {
+const sanitizeUnsupportedMetrics = (
+  text,
+  sourceNumbers,
+  warnings = [],
+  sourceUnits = null
+) => {
   let out = String(text || "");
 
   // Protect bracketed placeholders temporarily
@@ -78,13 +109,20 @@ const sanitizeUnsupportedMetrics = (text, sourceNumbers, warnings = []) => {
     return token;
   });
 
-  // 1. Check ungrounded percentages (e.g. 99.8%, 45%)
+  // 1. Check ungrounded percentages (e.g. 99.8%, or "15%" when source only had "15ms")
   out = out.replace(/\b(\d+(?:,\d{3})*(?:\.\d+)?)%/g, (full, numStr) => {
     const cleanNum = numStr.replace(/,/g, "");
-    if (sourceNumbers.has(cleanNum)) {
+    const hasExactPercent = sourceUnits
+      ? sourceUnits.percentages.has(cleanNum)
+      : sourceNumbers.has(cleanNum);
+    if (hasExactPercent) {
       return full;
     }
-    warnings.push(`Replaced unsupported percentage "${full}" with placeholder.`);
+    warnings.push(
+      sourceUnits && sourceNumbers.has(cleanNum)
+        ? `Replaced "${full}" with placeholder because original "${cleanNum}" used a different unit.`
+        : `Replaced unsupported percentage "${full}" with placeholder.`
+    );
     return "[verified percentage]%";
   });
 
@@ -94,11 +132,19 @@ const sanitizeUnsupportedMetrics = (text, sourceNumbers, warnings = []) => {
 
   out = out.replace(scaleRegex, (full, numStr, unit) => {
     const cleanNum = numStr.replace(/,/g, "");
-    if (sourceNumbers.has(cleanNum)) {
+    const normUnit = unit.toLowerCase().replace(/^sec$/, "seconds");
+    const unitMatched = sourceUnits
+      ? sourceUnits.unitPairs.has(`${cleanNum}|${normUnit}`)
+      : sourceNumbers.has(cleanNum);
+    if (unitMatched) {
       return full;
     }
     // Allow small rubric/recommendation counts like "1-2 pages", "3-5 bullets" (handled since "pages"/"bullets" aren't in unit list)
-    warnings.push(`Replaced unsupported metric "${full}" with placeholder.`);
+    warnings.push(
+      sourceUnits && sourceNumbers.has(cleanNum)
+        ? `Replaced "${full}" with placeholder because unit "${unit}" did not match the original metric.`
+        : `Replaced unsupported metric "${full}" with placeholder.`
+    );
     const isSpaceSeparated = /\s/.test(full);
     return isSpaceSeparated
       ? `[verified number] ${unit}`
@@ -109,6 +155,53 @@ const sanitizeUnsupportedMetrics = (text, sourceNumbers, warnings = []) => {
   out = out.replace(/__PH_(\d+)__/g, (_m, idx) => placeholders[Number(idx)] || "");
 
   return out;
+};
+
+const UNSAFE_MARKUP_REGEX =
+  /<\s*\/?\s*(?:script|style|iframe|object|embed|svg|img|div|span|p|br|hr|a|ul|li|ol|h[1-6]|table|thead|tbody|tr|td|th|form|input|textarea|button|body|html)\b(?:\s[^>]*)?>|\bon(?:load|error|click|mouseover|focus)\s*=|\bjavascript\s*:/i;
+
+/**
+ * Rejects dangerous HTML/script markup while preserving programming generics like Array<T>, Map<K, V>, <=, >=.
+ */
+const containsUnsafeMarkup = (text) => UNSAFE_MARKUP_REGEX.test(String(text || ""));
+
+const UNRESOLVED_PLACEHOLDER_REGEX =
+  /\[(?:verified\s+(?:percentage|number|metric|count|value|figure)|insert[^\]]*|metric[^\]]*|percentage|number|placeholder[^\]]*)\]|\bTODO\b/i;
+
+const hasUnresolvedPlaceholders = (text) =>
+  UNRESOLVED_PLACEHOLDER_REGEX.test(String(text || ""));
+
+const FABRICATED_CLAIM_PATTERNS = [
+  {
+    label: "leadership/team-management claim",
+    regex: /\b(?:led|managed|headed|directed|supervised|oversaw|mentored)\s+(?:a\s+)?(?:team|squad|group|unit|department|org|[\w\s]{0,18}engineers?|[\w\s]{0,18}developers?)\b/gi,
+  },
+  {
+    label: "promotion/recognition/credential claim",
+    regex: /\b(?:promoted\s+to|awarded|patent(?:ed)?|certified|fortune\s+\d+|industry-leading|world-class|enterprise-wide|mission-critical|company-wide)\b/gi,
+  },
+  {
+    label: "exaggerated scale claim",
+    regex: /\b(?:millions?\s+of|billions?\s+of|global\s+scale)\b/gi,
+  },
+];
+
+const findFabricatedNonNumericClaims = (improvedText, sourceText) => {
+  const imp = String(improvedText || "");
+  const srcLower = String(sourceText || "").toLowerCase();
+  const fabricated = [];
+
+  for (const { label, regex } of FABRICATED_CLAIM_PATTERNS) {
+    regex.lastIndex = 0;
+    let m;
+    while ((m = regex.exec(imp)) !== null) {
+      const phrase = m[0].trim();
+      if (!srcLower.includes(phrase.toLowerCase())) {
+        fabricated.push({ label, phrase });
+      }
+    }
+  }
+  return fabricated;
 };
 
 /**
@@ -679,10 +772,25 @@ const FALSE_ADDED_KEYWORD_REGEX =
 /**
  * Grounds Resume Content Improvement against the user's original section & authorized context.
  */
-const groundResumeImprovement = (rawResult, { section, resumeContext = "" }) => {
+const groundResumeImprovement = (
+  rawResult,
+  {
+    section,
+    resumeContext = "",
+    restrictSkillsToSelectedOnly = false,
+    checkUnitMismatches = false,
+    checkFabricatedClaims = false,
+  }
+) => {
   const combinedSource = `${resumeContext || ""}\n${section || ""}`;
   const sourceNumbers = extractSourceNumbers(combinedSource);
-  const sourceSkills = extractSkills(combinedSource);
+  const sourceUnits = checkUnitMismatches
+    ? extractSourceNumberUnits(section || "")
+    : null;
+  const skillBaselineText = restrictSkillsToSelectedOnly
+    ? String(section || "")
+    : combinedSource;
+  const sourceSkills = extractSkills(skillBaselineText);
   const originalSkills = new Set(extractSkills(section || ""));
   const warnings = [];
 
@@ -695,7 +803,11 @@ const groundResumeImprovement = (rawResult, { section, resumeContext = "" }) => 
     throw new Error("AI improvement failed untrusted-data safety check");
   }
 
-  // Reject fabricated technologies not present in the user's resume/section
+  if (containsUnsafeMarkup(improvedRaw)) {
+    throw new Error("AI improvement contained unsafe HTML or script markup");
+  }
+
+  // Reject fabricated technologies not present in the user's section (or authorized context in legacy mode)
   const fabricatedTech = findUnsupportedSkills(improvedRaw, sourceSkills);
   if (fabricatedTech.length > 0) {
     throw new Error(
@@ -703,16 +815,26 @@ const groundResumeImprovement = (rawResult, { section, resumeContext = "" }) => 
     );
   }
 
-  // Sanitize any hallucinated numbers into clearly labeled placeholders
+  // Sanitize any hallucinated numbers or unit changes into clearly labeled placeholders
   const improved = sanitizeUnsupportedMetrics(
     improvedRaw,
     sourceNumbers,
-    warnings
+    warnings,
+    sourceUnits
   );
 
+  const fabricatedClaims = checkFabricatedClaims
+    ? findFabricatedNonNumericClaims(improved, section || "")
+    : [];
+  for (const c of fabricatedClaims) {
+    warnings.push(
+      `Detected potential ungrounded ${c.label}: "${c.phrase}".`
+    );
+  }
+
   const rawChanges = (Array.isArray(rawResult?.changes) ? rawResult.changes : [])
-    .filter((c) => !containsInjectionCompliance(c))
-    .map((c) => sanitizeUnsupportedMetrics(c, sourceNumbers, warnings));
+    .filter((c) => !containsInjectionCompliance(c) && !containsUnsafeMarkup(c))
+    .map((c) => sanitizeUnsupportedMetrics(c, sourceNumbers, warnings, sourceUnits));
 
   const changes = rawChanges.map((change) => {
     if (FALSE_ADDED_KEYWORD_REGEX.test(change)) {
@@ -736,11 +858,15 @@ const groundResumeImprovement = (rawResult, { section, resumeContext = "" }) => 
     );
   }
 
+  const unresolvedPlaceholders = hasUnresolvedPlaceholders(improved);
+
   return {
     original: String(rawResult?.original || section).trim() || section,
     improved,
     changes: [...new Set(changes)],
-    groundingWarnings: warnings,
+    groundingWarnings: [...new Set(warnings)],
+    hasUnresolvedPlaceholders: unresolvedPlaceholders,
+    fabricatedClaimsDetected: fabricatedClaims.map((c) => c.phrase),
   };
 };
 
@@ -810,7 +936,12 @@ module.exports = {
   wrapUntrustedData,
   getTemporalContext,
   extractSourceNumbers,
+  extractSourceNumberUnits,
   sanitizeUnsupportedMetrics,
+  containsInjectionCompliance,
+  containsUnsafeMarkup,
+  hasUnresolvedPlaceholders,
+  findFabricatedNonNumericClaims,
   findUnsupportedSkills,
   classifyResumeSkillEvidenceBuckets,
   selectComplementarySkillsForResume,

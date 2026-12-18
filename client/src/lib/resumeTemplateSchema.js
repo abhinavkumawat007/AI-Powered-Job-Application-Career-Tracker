@@ -10,6 +10,87 @@ export const ALLOWED_TEMPLATE_IDS = [FIXED_RESUME_TEMPLATE_ID];
 export const RESUME_SCHEMA_VERSION = "resume-builder-v1";
 export const MAX_RESUME_PAYLOAD_BYTES = 256 * 1024;
 
+export const PAGE_SIZE_OPTIONS = ["A4", "LETTER"];
+export const FONT_FAMILY_OPTIONS = ["helvetica"];
+export const MARGIN_PRESET_OPTIONS = ["compact", "normal", "spacious"];
+export const ACCENT_COLOR_OPTIONS = ["#000000"];
+
+export const TEMPLATE_SETTING_LIMITS = {
+  fontSize: { min: 9.5, max: 12, default: 10.5, step: 0.5 },
+  lineSpacing: { min: 1.0, max: 1.6, default: 1.25, step: 0.05 },
+  sectionSpacing: { min: 6, max: 24, default: 12, step: 1 },
+};
+
+export const FORMATTING_PRESETS = {
+  compact: {
+    key: "compact",
+    label: "Compact",
+    description: "Fits more content with tighter lines and margins",
+    settings: {
+      fontSize: 9.5,
+      lineSpacing: 1.1,
+      sectionSpacing: 6,
+      marginPreset: "compact",
+    },
+  },
+  balanced: {
+    key: "balanced",
+    label: "Balanced",
+    description: "Standard ATS spacing and readability",
+    settings: {
+      fontSize: 10.5,
+      lineSpacing: 1.25,
+      sectionSpacing: 12,
+      marginPreset: "normal",
+    },
+  },
+  spacious: {
+    key: "spacious",
+    label: "Spacious",
+    description: "Extra breathing room between sections",
+    settings: {
+      fontSize: 11.5,
+      lineSpacing: 1.4,
+      sectionSpacing: 18,
+      marginPreset: "spacious",
+    },
+  },
+};
+
+export function roundTemplateMetric(value, decimals = 2) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return value;
+  return Number(value.toFixed(decimals));
+}
+
+export function detectFormattingPreset(settings = {}) {
+  const s = settings || {};
+  for (const preset of Object.values(FORMATTING_PRESETS)) {
+    const p = preset.settings;
+    if (
+      s.fontSize === p.fontSize &&
+      s.lineSpacing === p.lineSpacing &&
+      s.sectionSpacing === p.sectionSpacing &&
+      s.marginPreset === p.marginPreset
+    ) {
+      return preset.key;
+    }
+  }
+  return "custom";
+}
+
+export function applyFormattingPreset(currentSettings = {}, presetKey) {
+  const preset = FORMATTING_PRESETS[presetKey];
+  const base = { ...createDefaultTemplateSettings(), ...(currentSettings || {}) };
+  if (!preset) return base;
+  return {
+    ...base,
+    fontSize: preset.settings.fontSize,
+    lineSpacing: preset.settings.lineSpacing,
+    sectionSpacing: preset.settings.sectionSpacing,
+    marginPreset: preset.settings.marginPreset,
+  };
+}
+
 export const BUILT_IN_SECTION_KEYS = [
   "summary",
   "education",
@@ -160,9 +241,9 @@ export function createDefaultTemplateSettings() {
   return {
     pageSize: "A4",
     fontFamily: "helvetica",
-    fontSize: 10.5,
-    lineSpacing: 1.25,
-    sectionSpacing: 12,
+    fontSize: TEMPLATE_SETTING_LIMITS.fontSize.default,
+    lineSpacing: TEMPLATE_SETTING_LIMITS.lineSpacing.default,
+    sectionSpacing: TEMPLATE_SETTING_LIMITS.sectionSpacing.default,
     marginPreset: "normal",
     accentColor: "#000000",
   };

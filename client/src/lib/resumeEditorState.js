@@ -1,3 +1,4 @@
+import { syncDraftBulletKeys } from "./resumeAiImprove.js";
 import {
   BUILT_IN_SECTION_KEYS,
   FIXED_RESUME_TEMPLATE_ID,
@@ -305,8 +306,18 @@ export function buildResumePatchPayload(savedResume, draft, baseRevision) {
     hasChanges = true;
   }
 
-  if (!deepEqual(next.templateSettings, base.templateSettings)) {
-    patch.templateSettings = deepClone(next.templateSettings);
+  const settingPatch = {};
+  const settingKeys = new Set([
+    ...Object.keys(base.templateSettings || {}),
+    ...Object.keys(next.templateSettings || {}),
+  ]);
+  for (const key of settingKeys) {
+    if (!deepEqual(next.templateSettings[key], base.templateSettings[key])) {
+      settingPatch[key] = next.templateSettings[key];
+    }
+  }
+  if (Object.keys(settingPatch).length > 0) {
+    patch.templateSettings = settingPatch;
     hasChanges = true;
   }
 
@@ -396,6 +407,17 @@ export function reconcileSaveSuccess({ submittedSnapshot, serverResume, currentD
     reconciled.customSections
   );
 
+  // Key-by-key templateSettings reconciliation for mid-save formatting changes
+  const tsKeys = new Set([
+    ...Object.keys(submitted.templateSettings || {}),
+    ...Object.keys(current.templateSettings || {}),
+  ]);
+  for (const k of tsKeys) {
+    if (!deepEqual(current.templateSettings?.[k], submitted.templateSettings?.[k])) {
+      reconciled.templateSettings[k] = current.templateSettings[k];
+    }
+  }
+
   return reconciled;
 }
 
@@ -438,6 +460,7 @@ export function createInitialEditorState() {
     loadError: "",
     savedResume: null,
     draft: null,
+    bulletKeys: {},
     revision: 1,
     activeSection: "personalInfo",
     saving: false,
@@ -530,6 +553,7 @@ export function resumeEditorReducer(state, action) {
 
     case "OPEN_SUCCESS": {
       const normalized = normalizeResumeDocument(action.resume);
+      const nextDraft = deepClone(normalized);
       return {
         ...state,
         mode: "editor",
@@ -537,7 +561,8 @@ export function resumeEditorReducer(state, action) {
         loadingResume: false,
         loadError: "",
         savedResume: deepClone(normalized),
-        draft: deepClone(normalized),
+        draft: nextDraft,
+        bulletKeys: syncDraftBulletKeys(nextDraft),
         revision: normalized.revision,
         activeSection: "personalInfo",
         saving: false,
@@ -564,6 +589,7 @@ export function resumeEditorReducer(state, action) {
         mode: "list",
         savedResume: null,
         draft: null,
+        bulletKeys: {},
         revision: 1,
         saving: false,
         savingSnapshot: null,
@@ -600,6 +626,7 @@ export function resumeEditorReducer(state, action) {
       return {
         ...state,
         draft: nextDraft,
+        bulletKeys: syncDraftBulletKeys(nextDraft, state.bulletKeys, action.bulletOp || null),
         unchangedNotice: false,
         validationErrors: nextValidation,
       };
@@ -637,6 +664,7 @@ export function resumeEditorReducer(state, action) {
         savingSnapshot: null,
         savedResume: normalizedServer,
         draft: reconciledDraft,
+        bulletKeys: syncDraftBulletKeys(reconciledDraft, state.bulletKeys),
         revision: normalizedServer.revision,
         saveError: "",
         uncertainSave: false,

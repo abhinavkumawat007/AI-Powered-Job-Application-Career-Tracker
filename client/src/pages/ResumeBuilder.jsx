@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useBlocker } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Loader2, RotateCcw, Sparkles, X } from "lucide-react";
 
 import { getAuthToken, subscribeAuthSessionChange } from "../services/api";
 import { useResumeSession } from "../context/ResumeContext";
@@ -12,6 +12,8 @@ import {
   updateResumeById,
 } from "../services/resumeBuilderApi";
 import {
+  applyFormattingPreset,
+  createDefaultTemplateSettings,
   createEntryId,
   DEFAULT_SECTION_TITLES,
   RESUME_LIMITS,
@@ -29,7 +31,17 @@ import {
   resumeEditorReducer,
 } from "../lib/resumeEditorState";
 
+import { exportResumeDraftToPdf } from "../lib/resumePdfDownload";
+import {
+  applyAiSuggestionToDraft,
+  buildOptionalEntryContext,
+  requestFieldImprovement,
+  resolveTargetFieldValue,
+  undoAiSuggestionInDraft,
+} from "../lib/resumeAiImprove";
+
 import ResumeDraftList from "../components/resumeBuilder/ResumeDraftList";
+import AiImproveModal from "../components/resumeBuilder/AiImproveModal";
 import ResumeEditorToolbar from "../components/resumeBuilder/ResumeEditorToolbar";
 import ResumeSectionNav from "../components/resumeBuilder/ResumeSectionNav";
 import PersonalInfoEditor from "../components/resumeBuilder/PersonalInfoEditor";
@@ -39,6 +51,7 @@ import RepeatableEntrySection from "../components/resumeBuilder/RepeatableEntryS
 import SimpleEntryListEditor from "../components/resumeBuilder/SimpleEntryListEditor";
 import CustomSectionsEditor from "../components/resumeBuilder/CustomSectionsEditor";
 import SectionSettingsModal from "../components/resumeBuilder/SectionSettingsModal";
+import DesignSettingsDrawer from "../components/resumeBuilder/DesignSettingsDrawer";
 import ResumePreviewPanel from "../components/resumePreview/ResumePreviewPanel";
 import {
   ConfirmDeleteModal,
@@ -55,20 +68,46 @@ function ResumeBuilder() {
   const { getSessionEpoch, registerAbortCallback } = useResumeSession();
 
   const [sectionManagerOpen, setSectionManagerOpen] = useState(false);
+  const [designDrawerOpen, setDesignDrawerOpen] = useState(false);
+  const [designUndoSnapshot, setDesignUndoSnapshot] = useState(null);
   const [confirmTarget, setConfirmTarget] = useState(null);
   const [returnToListPending, setReturnToListPending] = useState(false);
   const [pendingNavError, setPendingNavError] = useState("");
   const [reloadingConflict, setReloadingConflict] = useState(false);
   const [viewPreference, setViewPreference] = useState("auto");
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfFeedback, setPdfFeedback] = useState(null);
+  const [aiModal, setAiModal] = useState({
+    open: false,
+    target: null,
+    originalSnapshot: "",
+    selectedAction: "improve_wording",
+    includeContext: false,
+    loading: false,
+    error: "",
+    suggestion: null,
+  });
+  const [aiUndoRecord, setAiUndoRecord] = useState(null);
+  const [aiUndoError, setAiUndoError] = useState("");
   const [workspaceWidth, setWorkspaceWidth] = useState(() =>
     typeof window !== "undefined" ? Math.max(320, window.innerWidth - 320) : 1120
   );
   const workspaceRef = useRef(null);
+  const designButtonRef = useRef(null);
 
   // Synchronous request/concurrency guards
   const savingInFlightRef = useRef(false);
   const creatingInFlightRef = useRef(false);
   const deletingInFlightRef = useRef(false);
+  const exportingInFlightRef = useRef(false);
+  const disposedRef = useRef(false);
+
+  useEffect(() => {
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+    };
+  }, []);
 
   const activeResumeIdRef = useRef(null);
   const listRequestIdRef = useRef(0);
@@ -79,6 +118,9 @@ function ResumeBuilder() {
   const openAbortRef = useRef(null);
   const saveAbortRef = useRef(null);
   const deleteAbortRef = useRef(null);
+  const aiAbortRef = useRef(null);
+  const aiRequestIdRef = useRef(0);
+  const aiInFlightRef = useRef(false);
 
   const stateRef = useRef(state);
   useEffect(() => {
@@ -87,16 +129,23 @@ function ResumeBuilder() {
 
   useEffect(() => {
     const el = workspaceRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    if (!el) return undefined;
 
     const measure = () => {
       if (el.clientWidth > 0) setWorkspaceWidth(el.clientWidth);
     };
     measure();
 
-    const observer = new ResizeObserver(() => measure());
-    observer.observe(el);
-    return () => observer.disconnect();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => measure())
+        : null;
+    observer?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [state.mode]);
 
   const dirty =
@@ -107,13 +156,34 @@ function ResumeBuilder() {
     openAbortRef.current?.abort();
     saveAbortRef.current?.abort();
     deleteAbortRef.current?.abort();
+    aiAbortRef.current?.abort();
+    aiRequestIdRef.current += 1;
+    aiInFlightRef.current = false;
     listAbortRef.current = null;
     openAbortRef.current = null;
     saveAbortRef.current = null;
     deleteAbortRef.current = null;
+    aiAbortRef.current = null;
     savingInFlightRef.current = false;
     creatingInFlightRef.current = false;
     deletingInFlightRef.current = false;
+  }, []);
+
+  const closeAiImproveModal = useCallback(() => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    aiRequestIdRef.current += 1;
+    aiInFlightRef.current = false;
+    setAiModal({
+      open: false,
+      target: null,
+      originalSnapshot: "",
+      selectedAction: "improve_wording",
+      includeContext: false,
+      loading: false,
+      error: "",
+      suggestion: null,
+    });
   }, []);
 
   const resetWorkspaceForSession = useCallback(() => {
@@ -123,11 +193,19 @@ function ResumeBuilder() {
     openRequestIdRef.current += 1;
     saveRequestIdRef.current += 1;
     setSectionManagerOpen(false);
+    setDesignDrawerOpen(false);
+    setDesignUndoSnapshot(null);
+    setPdfFeedback(null);
+    setExportingPdf(false);
+    exportingInFlightRef.current = false;
+    setAiUndoRecord(null);
+    setAiUndoError("");
+    closeAiImproveModal();
     setConfirmTarget(null);
     setReturnToListPending(false);
     setPendingNavError("");
     dispatch({ type: "RESET_SESSION" });
-  }, [abortAllRequests]);
+  }, [abortAllRequests, closeAiImproveModal]);
 
   useEffect(() => {
     const unregisterAbort = registerAbortCallback(resetWorkspaceForSession);
@@ -237,6 +315,8 @@ function ResumeBuilder() {
         return;
       }
       activeResumeIdRef.current = data.resume?._id || null;
+      setDesignDrawerOpen(false);
+      setDesignUndoSnapshot(null);
       dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
       fetchSavedResumes({ page: 1, append: false, silent: true });
     } catch (err) {
@@ -275,6 +355,12 @@ function ResumeBuilder() {
       ) {
         return;
       }
+      setDesignDrawerOpen(false);
+      setDesignUndoSnapshot(null);
+      setPdfFeedback(null);
+      setAiUndoRecord(null);
+      setAiUndoError("");
+      closeAiImproveModal();
       dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
     } catch (err) {
       if (
@@ -341,11 +427,17 @@ function ResumeBuilder() {
       patchPayload,
     });
     if (!validation.valid) {
+      if (validation.firstInvalidSection === "design") {
+        setDesignDrawerOpen(true);
+      }
       dispatch({
         type: "SET_VALIDATION_ERRORS",
         errors: validation.errors,
         message: validation.firstErrorMessage || "Fix validation issues before saving.",
-        focusSection: validation.firstInvalidSection,
+        focusSection:
+          validation.firstInvalidSection === "design"
+            ? stateRef.current.activeSection
+            : validation.firstInvalidSection,
       });
       return {
         ok: false,
@@ -448,6 +540,245 @@ function ResumeBuilder() {
     }
   }, [fetchSavedResumes, getSessionEpoch]);
 
+  const handleDownloadPdf = useCallback(async () => {
+    if (exportingInFlightRef.current) return;
+    const current = stateRef.current;
+    if (!current?.draft) return;
+
+    exportingInFlightRef.current = true;
+    setExportingPdf(true);
+    setPdfFeedback(null);
+
+    const dirtyAtStart = isDraftDirty(current.savedResume, current.draft);
+    const resumeIdAtStart = activeResumeIdRef.current;
+
+    try {
+      const result = await exportResumeDraftToPdf({
+        draft: current.draft,
+        isDirty: dirtyAtStart,
+        resumeId: resumeIdAtStart,
+        getSessionEpoch,
+        getActiveResumeId: () => activeResumeIdRef.current,
+        isDisposed: () => disposedRef.current,
+      });
+
+      if (disposedRef.current || result.status !== "success") return;
+
+      const pagesLabel = `${result.pageCount} ${result.pageCount === 1 ? "page" : "pages"}`;
+      const sizeLabel = result.pageSpec?.key || "A4";
+      const unsavedNote = result.includedUnsavedChanges
+        ? " Includes unsaved local edits."
+        : "";
+      setPdfFeedback({
+        type: "success",
+        message: `Downloaded ${result.filename} (${pagesLabel}, ${sizeLabel}).${unsavedNote}`,
+      });
+    } catch (err) {
+      if (disposedRef.current || err?.code === "EXPORT_CANCELLED") return;
+      setPdfFeedback({
+        type: "error",
+        message: err?.message || "Could not generate resume PDF. Please try again.",
+      });
+    } finally {
+      if (!disposedRef.current) {
+        exportingInFlightRef.current = false;
+        setExportingPdf(false);
+      }
+    }
+  }, [getSessionEpoch]);
+
+  const openAiImproveTarget = useCallback((target) => {
+    const current = stateRef.current;
+    if (!current?.draft) return;
+    const resolved = resolveTargetFieldValue(
+      current.draft,
+      target,
+      current.bulletKeys
+    );
+    if (!resolved.exists || !resolved.currentText.trim()) return;
+
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    aiRequestIdRef.current += 1;
+    aiInFlightRef.current = false;
+
+    setAiModal({
+      open: true,
+      target,
+      originalSnapshot: resolved.currentText,
+      selectedAction: "improve_wording",
+      includeContext: false,
+      loading: false,
+      error: "",
+      suggestion: null,
+    });
+  }, []);
+
+  const handleGenerateAiSuggestion = useCallback(
+    async (actionOverride = null) => {
+      if (aiInFlightRef.current) return;
+      const current = stateRef.current;
+      const modal = aiModal;
+      if (!current?.draft || !modal.target) return;
+
+      const resolved = resolveTargetFieldValue(
+        current.draft,
+        modal.target,
+        current.bulletKeys
+      );
+      if (!resolved.exists) {
+        setAiModal((prev) => ({
+          ...prev,
+          loading: false,
+          error: "The target entry or bullet no longer exists in your draft.",
+        }));
+        return;
+      }
+      if (!resolved.currentText.trim()) {
+        setAiModal((prev) => ({
+          ...prev,
+          loading: false,
+          error: "Enter some text in this field before generating an AI suggestion.",
+        }));
+        return;
+      }
+
+      const actionToRun = actionOverride || modal.selectedAction || "improve_wording";
+      const epoch = getSessionEpoch();
+      const resumeId = activeResumeIdRef.current;
+      const reqId = ++aiRequestIdRef.current;
+      const snapshot = resolved.currentText;
+
+      aiInFlightRef.current = true;
+      aiAbortRef.current?.abort();
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
+
+      const secHeading = modal.target.customSectionId
+        ? current.draft.customSections?.find((s) => s.id === modal.target.customSectionId)?.title
+        : current.draft.sectionMeta?.customTitles?.[modal.target.sectionKey] ||
+          DEFAULT_SECTION_TITLES[modal.target.sectionKey] ||
+          modal.target.sectionKey;
+
+      const contextSnippet = modal.includeContext
+        ? buildOptionalEntryContext(current.draft, modal.target, secHeading)
+        : null;
+
+      setAiModal((prev) => ({
+        ...prev,
+        selectedAction: actionToRun,
+        originalSnapshot: snapshot,
+        loading: true,
+        error: "",
+      }));
+
+      try {
+        const result = await requestFieldImprovement({
+          sectionText: snapshot,
+          action: actionToRun,
+          fieldType: modal.target.fieldType,
+          includeContext: Boolean(modal.includeContext && contextSnippet),
+          contextSnippet,
+          signal: controller.signal,
+        });
+
+        if (
+          disposedRef.current ||
+          epoch !== getSessionEpoch() ||
+          reqId !== aiRequestIdRef.current ||
+          activeResumeIdRef.current !== resumeId
+        ) {
+          return;
+        }
+
+        setAiModal((prev) => ({
+          ...prev,
+          loading: false,
+          error: "",
+          originalSnapshot: snapshot,
+          suggestion: result,
+        }));
+      } catch (err) {
+        if (
+          disposedRef.current ||
+          err?.code === "ERR_CANCELED" ||
+          err?.name === "CanceledError" ||
+          epoch !== getSessionEpoch() ||
+          reqId !== aiRequestIdRef.current ||
+          activeResumeIdRef.current !== resumeId
+        ) {
+          return;
+        }
+
+        setAiModal((prev) => ({
+          ...prev,
+          loading: false,
+          error:
+            err?.response?.data?.message ||
+            err?.message ||
+            "AI resume improvement is currently unavailable. Please try again shortly.",
+        }));
+      } finally {
+        if (reqId === aiRequestIdRef.current && !disposedRef.current) {
+          aiInFlightRef.current = false;
+        }
+      }
+    },
+    [aiModal, getSessionEpoch]
+  );
+
+  const handleApplyAiSuggestion = useCallback(() => {
+    const current = stateRef.current;
+    if (!current?.draft || !aiModal.target || !aiModal.suggestion) return;
+
+    const applied = applyAiSuggestionToDraft({
+      draft: current.draft,
+      resumeId: activeResumeIdRef.current,
+      target: aiModal.target,
+      suggestion: aiModal.suggestion,
+      originalTextSnapshot: aiModal.originalSnapshot,
+      bulletKeys: current.bulletKeys,
+    });
+
+    if (!applied.ok) {
+      setAiModal((prev) => ({
+        ...prev,
+        error: applied.message || "Could not apply suggestion cleanly.",
+      }));
+      return;
+    }
+
+    dispatch({
+      type: "UPDATE_DRAFT",
+      updater: () => applied.nextDraft,
+      clearAllErrors: true,
+    });
+    setAiUndoRecord(applied.undoRecord);
+    setAiUndoError("");
+    closeAiImproveModal();
+  }, [aiModal, closeAiImproveModal]);
+
+  const handleUndoAiEdit = useCallback(() => {
+    const current = stateRef.current;
+    if (!current?.draft || !aiUndoRecord) return;
+    const undone = undoAiSuggestionInDraft({
+      draft: current.draft,
+      resumeId: activeResumeIdRef.current,
+      undoRecord: aiUndoRecord,
+      bulletKeys: current.bulletKeys,
+    });
+    if (!undone.ok) {
+      setAiUndoError(undone.message || "Could not undo this AI edit cleanly.");
+      return;
+    }
+    dispatch({
+      type: "UPDATE_DRAFT",
+      updater: () => undone.nextDraft,
+    });
+    setAiUndoRecord(null);
+    setAiUndoError("");
+  }, [aiUndoRecord]);
+
   const handleCheckServerRevision = async () => {
     const resumeId = state.savedResume?._id;
     if (!resumeId) return;
@@ -494,6 +825,12 @@ function ResumeBuilder() {
     try {
       const data = await getResumeById(resumeId, { signal: controller.signal });
       if (epoch !== getSessionEpoch() || reqId !== openRequestIdRef.current) return;
+      setDesignDrawerOpen(false);
+      setDesignUndoSnapshot(null);
+      setPdfFeedback(null);
+      setAiUndoRecord(null);
+      setAiUndoError("");
+      closeAiImproveModal();
       dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
       fetchSavedResumes({ page: 1, append: false, silent: true });
     } catch (err) {
@@ -515,6 +852,12 @@ function ResumeBuilder() {
     }
     activeResumeIdRef.current = null;
     openAbortRef.current?.abort();
+    setDesignDrawerOpen(false);
+    setDesignUndoSnapshot(null);
+    setPdfFeedback(null);
+    setAiUndoRecord(null);
+    setAiUndoError("");
+    closeAiImproveModal();
     dispatch({ type: "RETURN_TO_LIST" });
     fetchSavedResumes({ page: 1, append: false });
   };
@@ -532,6 +875,11 @@ function ResumeBuilder() {
     if (returnToListPending) {
       setReturnToListPending(false);
       activeResumeIdRef.current = null;
+      setDesignDrawerOpen(false);
+      setDesignUndoSnapshot(null);
+      setAiUndoRecord(null);
+      setAiUndoError("");
+      closeAiImproveModal();
       dispatch({ type: "RETURN_TO_LIST" });
       fetchSavedResumes({ page: 1, append: false });
       return;
@@ -559,6 +907,11 @@ function ResumeBuilder() {
     if (returnToListPending) {
       setReturnToListPending(false);
       activeResumeIdRef.current = null;
+      setDesignDrawerOpen(false);
+      setDesignUndoSnapshot(null);
+      setAiUndoRecord(null);
+      setAiUndoError("");
+      closeAiImproveModal();
       dispatch({ type: "RETURN_TO_LIST" });
       fetchSavedResumes({ page: 1, append: false });
       return;
@@ -751,6 +1104,48 @@ function ResumeBuilder() {
       aria-label={getSectionHeading(state.activeSection)}
       className="min-w-0 space-y-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-sm)] sm:p-6"
     >
+          {(aiUndoRecord || aiUndoError) && (
+            <div
+              role="status"
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                aiUndoError
+                  ? "border-amber-500/30 bg-[var(--warning-soft)] text-[var(--warning)]"
+                  : "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-primary)]"
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Sparkles size={13} className="shrink-0 text-[var(--accent)]" />
+                <span>
+                  {aiUndoError ||
+                    `Applied AI suggestion to ${aiUndoRecord.fieldLabel}.`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {aiUndoRecord && !aiUndoError && (
+                  <button
+                    type="button"
+                    onClick={handleUndoAiEdit}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    <RotateCcw size={12} />
+                    Undo
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiUndoRecord(null);
+                    setAiUndoError("");
+                  }}
+                  aria-label="Dismiss AI edit notice"
+                  className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {state.activeSection === "personalInfo" && (
             <PersonalInfoEditor
               personalInfo={draft?.personalInfo}
@@ -777,6 +1172,12 @@ function ResumeBuilder() {
                   type: "UPDATE_DRAFT",
                   updater: { summary: val },
                   clearErrorKey: "summary",
+                })
+              }
+              onImprove={() =>
+                openAiImproveTarget({
+                  sectionKey: "summary",
+                  fieldType: "summary",
                 })
               }
             />
@@ -806,14 +1207,22 @@ function ResumeBuilder() {
               sectionKey={state.activeSection}
               sectionTitle={getSectionHeading(state.activeSection)}
               entries={draft?.[state.activeSection]}
+              bulletKeys={state.bulletKeys}
               isHidden={hiddenSet.has(state.activeSection)}
               errors={state.validationErrors}
-              onChange={(nextEntries, errKey) =>
+              onChange={(nextEntries, errKey, bulletOp) =>
                 dispatch({
                   type: "UPDATE_DRAFT",
                   updater: { [state.activeSection]: nextEntries },
                   clearErrorKey: errKey,
+                  bulletOp,
                 })
+              }
+              onImproveBullet={
+                state.activeSection === "experience" ||
+                state.activeSection === "projects"
+                  ? openAiImproveTarget
+                  : undefined
               }
               onRequestConfirmRemove={requestConfirmRemove}
             />
@@ -833,6 +1242,16 @@ function ResumeBuilder() {
                   clearErrorKey: errKey,
                 })
               }
+              onImproveAchievement={
+                state.activeSection === "achievements"
+                  ? ({ entryId }) =>
+                      openAiImproveTarget({
+                        sectionKey: "achievements",
+                        fieldType: "achievement",
+                        entryId,
+                      })
+                  : undefined
+              }
               onRequestConfirmRemove={requestConfirmRemove}
             />
           )}
@@ -841,9 +1260,10 @@ function ResumeBuilder() {
             <CustomSectionsEditor
               section={customSections[customIndex]}
               sectionIndex={customIndex}
+              bulletKeys={state.bulletKeys}
               isHidden={hiddenSet.has(customSections[customIndex].id)}
               errors={state.validationErrors}
-              onChangeSection={(updatedSec, errKey) =>
+              onChangeSection={(updatedSec, errKey, bulletOp) =>
                 dispatch({
                   type: "UPDATE_DRAFT",
                   updater: (d) => ({
@@ -853,8 +1273,10 @@ function ResumeBuilder() {
                     ),
                   }),
                   clearErrorKey: errKey,
+                  bulletOp,
                 })
               }
+              onImproveField={openAiImproveTarget}
               onDeleteSection={() =>
                 deleteCustomSection(customSections[customIndex].id)
               }
@@ -918,6 +1340,62 @@ function ResumeBuilder() {
     />
   );
 
+  const handleUpdateTemplateSetting = (field, value) => {
+    setDesignUndoSnapshot(null);
+    dispatch({
+      type: "UPDATE_DRAFT",
+      updater: (d) => ({
+        ...d,
+        templateSettings: {
+          ...createDefaultTemplateSettings(),
+          ...(d.templateSettings || {}),
+          [field]: value,
+        },
+      }),
+      clearErrorKey: `templateSettings.${field}`,
+    });
+  };
+
+  const handleApplyFormattingPreset = (presetKey) => {
+    setDesignUndoSnapshot(null);
+    dispatch({
+      type: "UPDATE_DRAFT",
+      updater: (d) => ({
+        ...d,
+        templateSettings: applyFormattingPreset(d.templateSettings, presetKey),
+      }),
+      clearAllErrors: false,
+    });
+  };
+
+  const handleConfirmResetDefaults = () => {
+    const previous = deepClone(
+      state.draft?.templateSettings || createDefaultTemplateSettings()
+    );
+    setDesignUndoSnapshot(previous);
+    dispatch({
+      type: "UPDATE_DRAFT",
+      updater: (d) => ({
+        ...d,
+        templateSettings: createDefaultTemplateSettings(),
+      }),
+    });
+  };
+
+  const handleUndoResetDefaults = () => {
+    if (!designUndoSnapshot) return;
+    const restored = deepClone(designUndoSnapshot);
+    setDesignUndoSnapshot(null);
+    setPdfFeedback(null);
+    dispatch({
+      type: "UPDATE_DRAFT",
+      updater: (d) => ({
+        ...d,
+        templateSettings: restored,
+      }),
+    });
+  };
+
   return (
     <div ref={workspaceRef} className="min-w-0 space-y-6">
       <ResumeEditorToolbar
@@ -932,6 +1410,10 @@ function ResumeBuilder() {
         titleError={state.validationErrors?.title}
         viewMode={resolvedViewMode}
         canSplit={canSplit}
+        designDrawerOpen={designDrawerOpen}
+        designButtonRef={designButtonRef}
+        exportingPdf={exportingPdf}
+        pdfFeedback={pdfFeedback}
         onChangeViewMode={setViewPreference}
         onTitleChange={(nextTitle) =>
           dispatch({
@@ -941,8 +1423,11 @@ function ResumeBuilder() {
           })
         }
         onSave={performSave}
+        onDownloadPdf={handleDownloadPdf}
+        onDismissPdfFeedback={() => setPdfFeedback(null)}
         onBackToList={handleBackToList}
         onOpenSectionManager={() => setSectionManagerOpen(true)}
+        onToggleDesignDrawer={() => setDesignDrawerOpen((prev) => !prev)}
         onCheckServerRevision={handleCheckServerRevision}
         onOpenConflictModal={() => {}}
       />
@@ -988,6 +1473,23 @@ function ResumeBuilder() {
         onRenameSection={renameSection}
       />
 
+      <DesignSettingsDrawer
+        open={designDrawerOpen}
+        templateSettings={draft?.templateSettings}
+        validationErrors={state.validationErrors}
+        undoSnapshot={designUndoSnapshot}
+        returnFocusRef={designButtonRef}
+        onClose={() => setDesignDrawerOpen(false)}
+        onViewPreviewMobile={() => {
+          setDesignDrawerOpen(false);
+          setViewPreference("preview");
+        }}
+        onUpdateSetting={handleUpdateTemplateSetting}
+        onApplyPreset={handleApplyFormattingPreset}
+        onConfirmResetDefaults={handleConfirmResetDefaults}
+        onUndoReset={handleUndoResetDefaults}
+      />
+
       <UnsavedChangesDialog
         open={returnToListPending || blocker.state === "blocked"}
         saving={state.saving}
@@ -1013,6 +1515,40 @@ function ResumeBuilder() {
           if (confirmTarget?.onConfirm) confirmTarget.onConfirm();
           setConfirmTarget(null);
         }}
+      />
+
+      <AiImproveModal
+        open={aiModal.open}
+        target={aiModal.target}
+        targetStatus={
+          aiModal.open && aiModal.target
+            ? resolveTargetFieldValue(draft, aiModal.target, state.bulletKeys)
+            : { exists: false, currentText: "" }
+        }
+        originalSnapshot={aiModal.originalSnapshot}
+        selectedAction={aiModal.selectedAction}
+        includeContext={aiModal.includeContext}
+        optionalContextSnippet={
+          aiModal.open && aiModal.target
+            ? buildOptionalEntryContext(
+                draft,
+                aiModal.target,
+                getSectionHeading(aiModal.target.customSectionId || aiModal.target.sectionKey)
+              )
+            : null
+        }
+        loading={aiModal.loading}
+        error={aiModal.error}
+        suggestion={aiModal.suggestion}
+        onSelectAction={(nextAct) =>
+          setAiModal((prev) => ({ ...prev, selectedAction: nextAct }))
+        }
+        onToggleIncludeContext={(checked) =>
+          setAiModal((prev) => ({ ...prev, includeContext: checked }))
+        }
+        onGenerate={handleGenerateAiSuggestion}
+        onApply={handleApplyAiSuggestion}
+        onClose={closeAiImproveModal}
       />
     </div>
   );

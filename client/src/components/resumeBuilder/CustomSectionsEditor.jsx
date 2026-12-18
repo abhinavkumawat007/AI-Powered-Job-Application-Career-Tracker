@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Plus,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { createEntryId, RESUME_LIMITS } from "../../lib/resumeTemplateSchema";
@@ -13,9 +14,11 @@ import { BulletsEditor } from "./RepeatableEntrySection";
 function CustomSectionsEditor({
   section,
   sectionIndex,
+  bulletKeys = {},
   isHidden,
   errors = {},
   onChangeSection,
+  onImproveField,
   onDeleteSection,
   onRequestConfirmRemove,
 }) {
@@ -50,13 +53,14 @@ function CustomSectionsEditor({
     });
   };
 
-  const updateItem = (idx, field, val, errKey) => {
+  const updateItem = (idx, field, val, errKey, bulletOp = null) => {
     onChangeSection(
       {
         ...section,
         items: items.map((it, i) => (i === idx ? { ...it, [field]: val } : it)),
       },
-      errKey || `customSections.${sectionIndex}.items.${idx}.${field}`
+      errKey || `customSections.${sectionIndex}.items.${idx}.${field}`,
+      bulletOp
     );
   };
 
@@ -272,9 +276,30 @@ function CustomSectionsEditor({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                        Description (optional)
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                          Description (optional)
+                        </label>
+                        {typeof onImproveField === "function" && (
+                          <button
+                            type="button"
+                            disabled={!String(item.description || "").trim()}
+                            onClick={() =>
+                              onImproveField({
+                                sectionKey: "customSections",
+                                fieldType: "custom_description",
+                                customSectionId: section.id,
+                                entryId: item.id,
+                              })
+                            }
+                            aria-label={`Improve custom description ${idx + 1} with AI`}
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                          >
+                            <Sparkles size={12} />
+                            Improve with AI
+                          </button>
+                        )}
+                      </div>
                       <textarea
                         rows={2}
                         value={item.description || ""}
@@ -288,13 +313,27 @@ function CustomSectionsEditor({
                     </div>
 
                     <BulletsEditor
+                      entryId={item.id}
                       bullets={item.bullets}
+                      bulletIds={bulletKeys[item.id]}
                       maxBullets={RESUME_LIMITS.customSections.maxBullets}
                       maxBulletLen={RESUME_LIMITS.customSections.bullet}
                       errorPrefix={`customSections.${sectionIndex}.items.${idx}.bullets`}
                       errors={errors}
-                      onChangeBullets={(b, path) =>
-                        updateItem(idx, "bullets", b, path)
+                      onChangeBullets={(b, path, bulletOp) =>
+                        updateItem(idx, "bullets", b, path, bulletOp)
+                      }
+                      onImproveBullet={
+                        typeof onImproveField === "function"
+                          ? ({ bulletId }) =>
+                              onImproveField({
+                                sectionKey: "customSections",
+                                fieldType: "custom_bullet",
+                                customSectionId: section.id,
+                                entryId: item.id,
+                                bulletId,
+                              })
+                          : undefined
                       }
                     />
                   </div>

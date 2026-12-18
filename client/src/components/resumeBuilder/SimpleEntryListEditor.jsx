@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Sparkles, Trash2 } from "lucide-react";
 import { createEntryId, RESUME_LIMITS } from "../../lib/resumeTemplateSchema";
 
 function SimpleEntryListEditor({
@@ -8,6 +8,7 @@ function SimpleEntryListEditor({
   isHidden,
   errors = {},
   onChange,
+  onImproveAchievement,
   onRequestConfirmRemove,
 }) {
   const isAchievements = sectionKey === "achievements";
@@ -160,6 +161,22 @@ function SimpleEntryListEditor({
                 )}
 
                 <div className="flex shrink-0 items-center gap-0.5 pt-1">
+                  {isAchievements && typeof onImproveAchievement === "function" && (
+                    <button
+                      type="button"
+                      disabled={!String(entry.text || "").trim()}
+                      onClick={() => onImproveAchievement({ entryId: entry.id })}
+                      aria-label={`Improve achievement ${idx + 1} with AI`}
+                      title={
+                        String(entry.text || "").trim()
+                          ? "Improve achievement with AI"
+                          : "Enter achievement text first"
+                      }
+                      className="rounded-lg p-1.5 text-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
+                    >
+                      <Sparkles size={14} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => moveEntry(idx, -1)}

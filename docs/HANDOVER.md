@@ -467,3 +467,72 @@
 - Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **17/17 passing**, ESLint clean (`0` errors), Vite build passing.
 - Isolated Chrome CDP passed across `1440px`, `1280px`, `1024px`, `768px`, and `390px` (Light & Dark, zero backend calls during preview edits/zoom, sidebar collapse/expand, multi-page estimation, `0` console errors) with 7 synthetic screenshots verified.
 - Next Milestone: **Phase 2.4 — Fixed Template and Design Customization**.
+
+
+---
+
+## Phase 2.4 Handover Summary — Fixed Template and Design Customization (`feature/resume-builder`)
+
+### Implemented Changes
+- **Presets, Validation & Partial PATCH (`client/src/lib/resumeTemplateSchema.js`, `resumeBuilderValidation.js`, `resumeEditorState.js`)**:
+  - Defined `FORMATTING_PRESETS` (`compact`, `balanced`, `spacious`), `detectFormattingPreset`, `applyFormattingPreset`, strict `validateTemplateSettings` preserving valid off-step saved values, `"design"` section error mapping, minimal-key `templateSettings` PATCH diffing, and per-key mid-save `reconcileSaveSuccess`.
+- **Design Settings Drawer & UI Refinements (`client/src/components/resumeBuilder/DesignSettingsDrawer.jsx`, `ResumeEditorToolbar.jsx`, `ResumeSectionNav.jsx`, `ResumeHeader.jsx`, `ResumePreviewToolbar.jsx`, `ResumePreviewPanel.jsx`, `resumePreviewModel.js`, `ResumeBuilder.jsx`)**:
+  - Built accessible `DesignSettingsDrawer.jsx` (pinned header/footer, keyboard `Esc` + focus restoration, non-modal `lg+` / modal `< lg`, paired range + number inputs with partial-typing buffer, `A4`/`US Letter`, margins, `Compact`/`Balanced`/`Spacious` + derived `Custom` badge, confirmed `Reset Formatting to Defaults` mentioning `A4`, and formatting-only `Undo`).
+  - Added pure `computeFitScale`, `window.resize` listener alongside `ResizeObserver`, mobile `<select id="mobile-section-select">`, two-row toolbar with muted `v{revision}`, and clean `ResumeHeader` wrapping without orphan `|` tokens.
+
+### Created & Modified Files (Phase 2.4)
+- Created: `client/src/components/resumeBuilder/DesignSettingsDrawer.jsx`, `client/tests/resumeDesignSettings.test.mjs`.
+- Modified: `client/src/lib/resumeTemplateSchema.js`, `client/src/lib/resumeBuilderValidation.js`, `client/src/lib/resumeEditorState.js`, `client/src/lib/resumePreviewModel.js`, `client/src/components/resumePreview/ResumePreviewPanel.jsx`, `client/src/components/resumePreview/ResumeHeader.jsx`, `client/src/components/resumePreview/ResumePreviewToolbar.jsx`, `client/src/components/resumeBuilder/ResumeSectionNav.jsx`, `client/src/components/resumeBuilder/ResumeEditorToolbar.jsx`, `client/src/pages/ResumeBuilder.jsx`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Backend automated tests (`cd server && npm test`): **102/102 passing**.
+- Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **22/22 passing**, ESLint clean (`0` errors), Vite `v8.4.4` build passing.
+- Isolated Chrome CDP passed across `1440px`, `1280px`, `1024px`, `768px`, and `390px` (Light & Dark themes, `0` backend calls during live customization, `Esc` focus restoration, Save + reload persistence, mobile `A4`/`LETTER` Fit zero overflow, `0` console errors) with 7 synthetic screenshots verified.
+- Next Milestone: **Phase 2.5 — Text-Selectable PDF Export**.
+
+
+---
+
+## Phase 2.5 Handover Summary — Text-Selectable PDF Export (`feature/resume-builder`)
+
+### Implemented Changes
+- **Dependencies & OFL Fonts (`client/package.json`, `client/src/assets/fonts/*`, `client/src/lib/resumePdfFonts.js`)**:
+  - Installed `pdfkit@^0.21.0` (MIT) and bundled SIL OFL-1.1 Liberation Sans TTFs (`Regular`, `Bold`, `Italic`, `BoldItalic`) locally with `loadLiberationFonts()` lazy binary loading, separated rendering-limitation checks (`getRenderingLimitationForCodePoint`, catching RTL Hebrew/Arabic/Indic/CJK/Emoji regardless of glyph table presence) from per-style font-face glyph availability (`regular`, `bold`, `italic`, `boldItalic`), blocking visible unsupported content cleanly while ignoring hidden sections.
+- **Grapheme-Safe Planner & Lazy Renderer (`client/src/lib/resumePdfLayout.js`, `client/src/lib/resumePdfExport.js`)**:
+  - Shared `buildResumePreviewModel` ordering, filtering, partial dates, validated links, `A4`/`LETTER` specs, and formatting settings (`font: null` + `autoFirstPage: false` + `lineBreak: false` preventing hidden PDFKit page breaks).
+  - Shared `computeEntryMinHeight` keep-with-next rule prevents orphaned section headings; renders clickable URI `/Annots` boxes cleanly without overlapping adjacent text or right-aligned dates.
+- **Download Lifecycle & CI Isolation (`client/src/lib/resumePdfDownload.js`, `ResumeEditorToolbar.jsx`, `ResumeBuilder.jsx`, `.github/workflows/ci.yml`, `tests/integration/phase2_5_pdf_roundtrip.test.js`)**:
+  - Export captures immutable `structuredClone` snapshots (supporting unsaved local edits with zero DB writes), guards against rapid clicks and `sessionEpoch`/resume-ID/unmount races, sanitizes `.pdf` filenames, and revokes Object URLs cleanly. Cross-stack `extractPdfData` round-trip verification runs in its own CI job (`pdf_integration`) so `backend` and `frontend` jobs stay strictly decoupled.
+
+### Created & Modified Files (Phase 2.5)
+- Created: `client/src/assets/fonts/LiberationSans-*.ttf`, `client/src/assets/fonts/LICENSE.OFL.txt`, `client/src/lib/resumePdfFonts.js`, `client/src/lib/resumePdfLayout.js`, `client/src/lib/resumePdfExport.js`, `client/src/lib/resumePdfDownload.js`, `client/tests/resumePdfExport.test.mjs`, `tests/integration/phase2_5_pdf_roundtrip.test.js`.
+- Modified: `.github/workflows/ci.yml`, `client/package.json`, `client/package-lock.json`, `client/src/components/resumeBuilder/ResumeEditorToolbar.jsx`, `client/src/pages/ResumeBuilder.jsx`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Clean-install `backend` CI simulation (`npm ci && npm test`): **102/102 passing** (`npm audit --omit=dev`: 0 vulnerabilities; 2 moderate dev-only `minimatch` via `nodemon`).
+- Clean-install `frontend` CI simulation (`npm ci && npm test && npm run lint && npm run build`): **28/28 passing**, ESLint clean (`0` errors), Vite `v8.4.4` build clean (`npm audit` & `npm audit --omit=dev`: 0 vulnerabilities).
+- Cross-stack PDF integration test (`node --test tests/integration/phase2_5_pdf_roundtrip.test.js`): **1/1 passing**.
+- Chrome CDP passed on desktop (`1440px`) and mobile-emulated (`390px`) viewports; preview vs exported page counts (`1/1`, `2/2`, `3/3`, `1/1`, `1/1`) and extracted content completeness/order/deduplication/hidden-exclusion verified across all 5 synthetic PDF artifacts (`0` console errors).
+- Next Milestone: **Phase 2.6 — AI-Assisted Resume Content Improvement**.
+
+## Phase 2.6 — AI-Assisted Resume Content Improvement (Completed)
+
+### Implemented Changes
+- **Backend Endpoint & Grounding (`server/src/controllers/resumeImproveController.js`, `server/src/utils/aiGroundingUtils.js`)**:
+  - Reused `POST /api/resume-improve/improve` and `aiService.js` (`groq,gemini`, bounded timeouts, cooldowns, HTTP `503` when all providers fail, zero fabricated rewrites) with full `ResumeAnalyzer.jsx` backward compatibility.
+  - Enforced `ALLOWED_IMPROVE_ACTIONS` (`improve_wording`, `make_concise`, `correct_grammar`, `professional_tone`), server-authoritative `BUILDER_FIELD_LIMITS` (`3000`/`500`/`500`/`400`/`1000`/`500`), HTTP `400` rejections for unsupported fields/actions/unconsented context, unit-aware metric preservation (`15ms` vs `15%`), non-numeric claim checks, placeholder blocking, HTML/script markup filtering preserving `Array<T>`, `C++`, `C#`, `<=`, and `>=`, and sanitized error logging.
+- **Frontend Targeting, Privacy Modal & Stable Bullet Identity (`client/src/lib/resumeAiImprove.js`, `client/src/lib/resumeEditorState.js`, `client/src/components/resumeBuilder/AiImproveModal.jsx`, `SummaryEditor.jsx`, `RepeatableEntrySection.jsx`, `SimpleEntryListEditor.jsx`, `CustomSectionsEditor.jsx`, `client/src/pages/ResumeBuilder.jsx`)**:
+  - Added "Improve with AI" controls strictly on Summary, Experience bullets, Project bullets, Achievements, and Custom item descriptions/bullets (leaving Personal Info, Technical Skills, Education, Certifications, Languages, dates, URLs, and grades untouched).
+  - Implemented `AiImproveModal.jsx` with default selected-text-only mode (`includeContext: false`), explicit opt-in metadata disclosure (`formatSharedContextPreview`), side-by-side comparison, non-truncated `exceedsMaxLength`/placeholder/claim blockers, separated `followUpQuestions`, `503` Retry recovery, stale-edit blocking, client-only `state.bulletKeys` tracking across duplicate bullets/reordering/deletion, live preview sync without auto-saving MongoDB, and single-field targeted `Undo`.
+
+### Created & Modified Files (Phase 2.6)
+- Created: `client/src/lib/resumeAiImprove.js`, `client/src/components/resumeBuilder/AiImproveModal.jsx`, `server/tests/phase2_6_resume_improve.test.js`, `client/tests/resumeAiImprove.test.mjs`.
+- Modified: `server/src/utils/aiGroundingUtils.js`, `server/src/controllers/resumeImproveController.js`, `client/src/lib/resumeEditorState.js`, `client/src/components/resumeBuilder/SummaryEditor.jsx`, `client/src/components/resumeBuilder/RepeatableEntrySection.jsx`, `client/src/components/resumeBuilder/SimpleEntryListEditor.jsx`, `client/src/components/resumeBuilder/CustomSectionsEditor.jsx`, `client/src/pages/ResumeBuilder.jsx`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Backend automated tests (`cd server && npm test`): **105/105 passing**.
+- Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **32/32 passing**, ESLint (`0` errors), Vite `v8.4.4` build passing.
+- Cross-stack PDF integration test (`node --test tests/integration/phase2_5_pdf_roundtrip.test.js`): **1/1 passing**.
+- Limited synthetic live AI check (`improveResumeContent` on `experience_bullet`): `improve_wording` (`1739ms` Groq) and `make_concise` (`1031ms` Groq) succeeded (`canApplySafely: true`, `0` grounding warnings).
+- Chrome CDP passed on `1440px` & `390px` (Light & Dark themes): `0` unsupported triggers, default opt-out + metadata disclosure verified, duplicate bullet isolation + preview sync + targeted Undo + Save persistence + `503` Retry verified (`0` console errors, `0` horizontal overflow).
+- Next Milestone: **Phase 2.7 — Integration with Existing Scoring Engines**.

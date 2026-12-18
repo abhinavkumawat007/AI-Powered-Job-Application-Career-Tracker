@@ -79,19 +79,56 @@ function ResumeSectionNav({
         </button>
       </div>
 
-      {/* Horizontal switcher (mobile/tablet or compact Split desktops) */}
+      {/* Accessible dropdown selector on mobile & tablet (< lg) to prevent clipped horizontal tabs */}
+      <div className="lg:hidden">
+        <label htmlFor="mobile-section-select" className="sr-only">
+          Jump to resume section
+        </label>
+        <select
+          id="mobile-section-select"
+          aria-label="Jump to resume section"
+          value={activeSection}
+          onChange={(e) => onSelectSection(e.target.value)}
+          className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+        >
+          <option value="personalInfo">
+            Personal Information
+            {sectionHasValidationError(validationErrors, "personalInfo") ? " (!)" : ""}
+          </option>
+          {order.map((key) => {
+            const hidden = hiddenSet.has(key);
+            const hasErr = sectionHasValidationError(validationErrors, key);
+            const count = getSectionCountBadge(draft, key);
+            const statusTags = [
+              count ? count : "",
+              hidden ? "Hidden" : "",
+              hasErr ? "!" : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return (
+              <option key={key} value={key}>
+                {getLabel(key)}
+                {statusTags ? ` (${statusTags})` : ""}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+
+      {/* Wrapped pill switcher for compact Split desktops (lg+ when compactHorizontalOnly) */}
       <div
-        className={`flex gap-1.5 overflow-x-auto pb-1 ${
-          compactHorizontalOnly ? "" : "lg:hidden"
-        }`}
+        className={
+          compactHorizontalOnly ? "hidden lg:flex lg:flex-wrap lg:gap-1.5" : "hidden"
+        }
       >
         <button
           type="button"
           onClick={() => onSelectSection("personalInfo")}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
             activeSection === "personalInfo"
               ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-              : "border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
+              : "border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <UserRound size={13} />
@@ -106,10 +143,10 @@ function ResumeSectionNav({
               key={key}
               type="button"
               onClick={() => onSelectSection(key)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
                 active
                   ? "bg-[var(--cta-bg)] text-[var(--cta-fg)]"
-                  : "border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
+                  : "border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               } ${hidden ? "opacity-65" : ""}`}
             >
               {hasErr && (

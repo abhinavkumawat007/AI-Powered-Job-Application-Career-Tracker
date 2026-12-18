@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Plus,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import {
@@ -43,24 +44,28 @@ function TextInput({
 }
 
 export function BulletsEditor({
+  entryId,
   bullets,
+  bulletIds,
   maxBullets,
   maxBulletLen,
   errorPrefix,
   errors = {},
   onChangeBullets,
+  onImproveBullet,
 }) {
   const list = Array.isArray(bullets) ? bullets : [];
 
   const addBullet = () => {
     if (list.length >= maxBullets) return;
-    onChangeBullets([...list, ""]);
+    onChangeBullets([...list, ""], undefined, { entryId, type: "add" });
   };
 
   const updateBullet = (idx, value) => {
     onChangeBullets(
       list.map((b, i) => (i === idx ? value : b)),
-      `${errorPrefix}.${idx}`
+      `${errorPrefix}.${idx}`,
+      { entryId, type: "update", index: idx }
     );
   };
 
@@ -69,11 +74,15 @@ export function BulletsEditor({
     if (target < 0 || target >= list.length) return;
     const next = [...list];
     [next[idx], next[target]] = [next[target], next[idx]];
-    onChangeBullets(next);
+    onChangeBullets(next, undefined, { entryId, type: "move", index: idx, dir });
   };
 
   const removeBullet = (idx) => {
-    onChangeBullets(list.filter((_, i) => i !== idx));
+    onChangeBullets(
+      list.filter((_, i) => i !== idx),
+      undefined,
+      { entryId, type: "remove", index: idx }
+    );
   };
 
   return (
@@ -97,8 +106,10 @@ export function BulletsEditor({
         <p className="text-xs text-[var(--error)]">{errors[errorPrefix]}</p>
       )}
 
-      {list.map((bullet, j) => (
-        <div key={j} className="space-y-1">
+      {list.map((bullet, j) => {
+        const bulletId = bulletIds?.[j] || `${entryId || errorPrefix}_${j}`;
+        return (
+        <div key={bulletId} className="space-y-1">
           <div className="flex items-start gap-1.5">
             <textarea
               rows={2}
@@ -114,6 +125,18 @@ export function BulletsEditor({
               }`}
             />
             <div className="flex shrink-0 flex-col gap-0.5 pt-1">
+              {typeof onImproveBullet === "function" && (
+                <button
+                  type="button"
+                  disabled={!String(bullet || "").trim()}
+                  onClick={() => onImproveBullet({ bulletId, index: j })}
+                  aria-label={`Improve bullet ${j + 1} with AI`}
+                  title={String(bullet || "").trim() ? "Improve bullet with AI" : "Enter bullet text first"}
+                  className="rounded p-1 text-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
+                >
+                  <Sparkles size={13} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => moveBullet(j, -1)}
@@ -148,7 +171,8 @@ export function BulletsEditor({
             </p>
           )}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -255,9 +279,11 @@ function RepeatableEntrySection({
   sectionKey,
   sectionTitle,
   entries,
+  bulletKeys = {},
   isHidden,
   errors = {},
   onChange,
+  onImproveBullet,
   onRequestConfirmRemove,
 }) {
   const cfg = SECTION_CONFIG[sectionKey];
@@ -279,10 +305,11 @@ function RepeatableEntrySection({
     onChange([...list, cfg.createBlank()]);
   };
 
-  const updateEntry = (idx, field, value, errPath) => {
+  const updateEntry = (idx, field, value, errPath, bulletOp = null) => {
     onChange(
       list.map((entry, i) => (i === idx ? { ...entry, [field]: value } : entry)),
-      errPath || `${sectionKey}.${idx}.${field}`
+      errPath || `${sectionKey}.${idx}.${field}`,
+      bulletOp
     );
   };
 
@@ -608,13 +635,26 @@ function RepeatableEntrySection({
                         </label>
 
                         <BulletsEditor
+                          entryId={entry.id}
                           bullets={entry.bullets}
+                          bulletIds={bulletKeys[entry.id]}
                           maxBullets={RESUME_LIMITS.experience.maxBullets}
                           maxBulletLen={RESUME_LIMITS.experience.bullet}
                           errorPrefix={`experience.${idx}.bullets`}
                           errors={errors}
-                          onChangeBullets={(b, path) =>
-                            updateEntry(idx, "bullets", b, path)
+                          onChangeBullets={(b, path, bulletOp) =>
+                            updateEntry(idx, "bullets", b, path, bulletOp)
+                          }
+                          onImproveBullet={
+                            typeof onImproveBullet === "function"
+                              ? ({ bulletId }) =>
+                                  onImproveBullet({
+                                    sectionKey: "experience",
+                                    fieldType: "experience_bullet",
+                                    entryId: entry.id,
+                                    bulletId,
+                                  })
+                              : undefined
                           }
                         />
                       </>
@@ -731,13 +771,26 @@ function RepeatableEntrySection({
                         </div>
 
                         <BulletsEditor
+                          entryId={entry.id}
                           bullets={entry.bullets}
+                          bulletIds={bulletKeys[entry.id]}
                           maxBullets={RESUME_LIMITS.projects.maxBullets}
                           maxBulletLen={RESUME_LIMITS.projects.bullet}
                           errorPrefix={`projects.${idx}.bullets`}
                           errors={errors}
-                          onChangeBullets={(b, path) =>
-                            updateEntry(idx, "bullets", b, path)
+                          onChangeBullets={(b, path, bulletOp) =>
+                            updateEntry(idx, "bullets", b, path, bulletOp)
+                          }
+                          onImproveBullet={
+                            typeof onImproveBullet === "function"
+                              ? ({ bulletId }) =>
+                                  onImproveBullet({
+                                    sectionKey: "projects",
+                                    fieldType: "project_bullet",
+                                    entryId: entry.id,
+                                    bulletId,
+                                  })
+                              : undefined
                           }
                         />
                       </>

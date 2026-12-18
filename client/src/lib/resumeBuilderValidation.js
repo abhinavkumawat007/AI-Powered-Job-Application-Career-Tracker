@@ -1,12 +1,17 @@
 import {
+  ACCENT_COLOR_OPTIONS,
   ALLOWED_TEMPLATE_IDS,
   BUILT_IN_SECTION_KEYS,
   DEFAULT_SECTION_TITLES,
   EMPLOYMENT_TYPE_OPTIONS,
   FIXED_RESUME_TEMPLATE_ID,
+  FONT_FAMILY_OPTIONS,
+  MARGIN_PRESET_OPTIONS,
   MAX_RESUME_PAYLOAD_BYTES,
+  PAGE_SIZE_OPTIONS,
   RESERVED_SECTION_KEYS,
   RESUME_LIMITS,
+  TEMPLATE_SETTING_LIMITS,
 } from "./resumeTemplateSchema.js";
 
 const ENTRY_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
@@ -191,6 +196,72 @@ function recordError(errors, sectionKey, path, message, meta) {
     meta.firstInvalidSection = sectionKey;
     meta.firstErrorMessage = message;
   }
+}
+
+export function validateTemplateSettings(rawSettings = {}) {
+  const errors = {};
+  if (!rawSettings || typeof rawSettings !== "object" || Array.isArray(rawSettings)) {
+    errors["templateSettings"] = "Design settings must be an object.";
+    return errors;
+  }
+
+  if (
+    rawSettings.pageSize !== undefined &&
+    (typeof rawSettings.pageSize !== "string" ||
+      !PAGE_SIZE_OPTIONS.includes(rawSettings.pageSize))
+  ) {
+    errors["templateSettings.pageSize"] = `Unsupported page size "${String(
+      rawSettings.pageSize
+    )}". Use ${PAGE_SIZE_OPTIONS.join(" or ")}.`;
+  }
+
+  if (
+    rawSettings.fontFamily !== undefined &&
+    (typeof rawSettings.fontFamily !== "string" ||
+      !FONT_FAMILY_OPTIONS.includes(rawSettings.fontFamily))
+  ) {
+    errors["templateSettings.fontFamily"] = `Unsupported font family "${String(
+      rawSettings.fontFamily
+    )}". Only Helvetica is supported.`;
+  }
+
+  if (
+    rawSettings.marginPreset !== undefined &&
+    (typeof rawSettings.marginPreset !== "string" ||
+      !MARGIN_PRESET_OPTIONS.includes(rawSettings.marginPreset))
+  ) {
+    errors["templateSettings.marginPreset"] = `Unsupported margin preset "${String(
+      rawSettings.marginPreset
+    )}".`;
+  }
+
+  if (
+    rawSettings.accentColor !== undefined &&
+    (typeof rawSettings.accentColor !== "string" ||
+      !ACCENT_COLOR_OPTIONS.includes(rawSettings.accentColor))
+  ) {
+    errors["templateSettings.accentColor"] =
+      "Resume template uses monochrome black (#000000) text only.";
+  }
+
+  const checkNumeric = (field, label) => {
+    const val = rawSettings[field];
+    if (val === undefined) return;
+    const { min, max } = TEMPLATE_SETTING_LIMITS[field];
+    if (typeof val !== "number" || !Number.isFinite(val)) {
+      errors[`templateSettings.${field}`] = `${label} must be a valid finite number.`;
+      return;
+    }
+    if (val < min || val > max) {
+      errors[`templateSettings.${field}`] = `${label} must be between ${min} and ${max}.`;
+    }
+  };
+
+  checkNumeric("fontSize", "Font size");
+  checkNumeric("lineSpacing", "Line spacing");
+  checkNumeric("sectionSpacing", "Section spacing");
+
+  return errors;
 }
 
 export function validateResumeDraft(draft = {}, { now = new Date(), patchPayload = null } = {}) {
@@ -1021,6 +1092,12 @@ export function validateResumeDraft(draft = {}, { now = new Date(), patchPayload
     }
   }
 
+  // templateSettings validation
+  const tsErrors = validateTemplateSettings(draft.templateSettings);
+  for (const [errPath, errMsg] of Object.entries(tsErrors)) {
+    recordError(errors, "design", errPath, errMsg, meta);
+  }
+
   // Aggregate UTF-8 size enforcement on both complete draft & outgoing PATCH
   const draftBytes = getUtf8ByteLength(draft);
   if (draftBytes > MAX_RESUME_PAYLOAD_BYTES) {
@@ -1069,6 +1146,7 @@ export function inferSectionFromServerError(message = "", customSections = []) {
     ["certifications", /^certifications(?:\[|\.|\b)/i],
     ["achievements", /^achievements(?:\[|\.|\b)/i],
     ["languages", /^languages(?:\[|\.|\b)/i],
+    ["design", /^templateSettings(?:\.|\b)|^Unsupported (?:pageSize|fontFamily|marginPreset|accentColor)/i],
   ];
   for (const [key, rx] of sectionCandidates) {
     if (rx.test(text)) return key;
