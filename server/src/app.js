@@ -7,9 +7,15 @@ const aiRoutes = require("./routes/aiRoutes");
 const resumeRoutes = require("./routes/resumeRoutes");
 const jobMatchRoutes = require("./routes/jobMatchRoutes");
 const resumeImproveRoutes = require("./routes/resumeImproveRoutes");
+const { createResumeBuilderRouter } = require("./routes/resumeBuilderRoutes");
 const { createCorsOptions } = require("./config/corsConfig");
 
-const createApp = ({ env = process.env, silentDiagnostics = false } = {}) => {
+const createApp = ({
+  env = process.env,
+  silentDiagnostics = false,
+  resumeModel,
+  authMiddleware,
+} = {}) => {
   const app = express();
   const { config: corsConfig, corsOptions } = createCorsOptions(env);
 
@@ -18,6 +24,17 @@ const createApp = ({ env = process.env, silentDiagnostics = false } = {}) => {
   }
 
   app.use(cors(corsOptions));
+
+  // Mount Resume Builder before global express.json() so its dedicated 256kb body parser
+  // is neither capped below 256kb nor bypassed by an earlier global JSON parser.
+  app.use(
+    "/api/resumes",
+    createResumeBuilderRouter({
+      ResumeModel: resumeModel,
+      authMiddleware,
+    })
+  );
+
   app.use(express.json());
 
   app.use("/api/auth", authRoutes);
@@ -49,6 +66,18 @@ const createApp = ({ env = process.env, silentDiagnostics = false } = {}) => {
       return res.status(400).json({
         success: false,
         message: "Only PDF files are allowed.",
+      });
+    }
+
+    if (
+      err.type === "entity.too.large" ||
+      err.status === 413 ||
+      err.statusCode === 413
+    ) {
+      return res.status(413).json({
+        success: false,
+        code: "PAYLOAD_TOO_LARGE",
+        message: "Request payload exceeds the maximum allowed size.",
       });
     }
 

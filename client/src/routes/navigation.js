@@ -42,7 +42,7 @@ export const NAV_GROUPS = [
         icon: FilePenLine,
         sectionTitle: "Resume Studio",
         pageTitle: "Resume Builder",
-        badge: "Soon",
+        badge: "Beta",
       },
       {
         label: "Resume Analyzer",

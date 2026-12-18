@@ -387,3 +387,83 @@
 - Live Express + MongoDB + Groq API acceptance: all checks passed (`/api/health`, `/api/auth/*`, `/api/applications/*`, `/api/resume/analyze` + `/feedback`, `/api/resume-improve/improve`, `/api/job-match/match` + `/feedback`, `/api/ai/career` with `x-timezone: Asia/Kolkata`, corrupt & empty PDF rejection `400`).
 - Isolated headless Chrome CDP UI acceptance: passed (`1440px`, `1024px`, `768px`, `390px`, Register -> Dashboard, theme toggle, Applications modal, Resume Analyzer upload, Job Matcher upload/matching, Logout -> same-tab User B `BUG-40` isolation, `0` console errors / `0` uncaught exceptions).
 - Next Milestone: **Phase 2 — ATS Resume Builder**.
+
+
+---
+
+## Phase 2.1 Handover Summary — Resume Builder Backend Architecture, Schema & API (`feature/resume-builder`)
+
+### Implemented Architecture & Contracts
+- **Model & Template Policy (`server/src/models/Resume.js`, `server/src/config/resumeTemplateConfig.js`)**:
+  - Strict Mongoose schema (`strict: "throw"`, `{ _id: false }` subdocuments, unshared factory defaults, compound index `{ user: 1, updatedAt: -1, _id: -1 }`, immutable `user` & `schemaVersion: "resume-builder-v1"`).
+  - Enforces `AGENTS.md` Constraint #5: single template `ats-single-column-v1`, `pageSize` (`A4` default, `LETTER`), `fontFamily: "helvetica"`, `accentColor: "#000000"` monochrome, bounded typography/spacing settings, zero remote CSS/fonts.
+- **Validation & Security (`server/src/utils/resumeBuilderValidator.js`)**:
+  - Rejects protected root fields (`_id`, `id`, `user`, `owner`, `userId`, `revision`, `schemaVersion`, `createdAt`, `updatedAt`, `__v`), `$`/`.`/`__proto__`/`constructor`/`prototype` keys at any depth, malformed/duplicate entry IDs, reserved built-in key collisions in `customSections`, impossible dates / `Present` misuse / conflicting `currentlyWorking` & `currentlyStudying` flags, and unsafe URLs (`javascript:`, `data:`, embedded credentials) while preserving valid programming symbols (`C++`, `Array<T>`, `<=`).
+  - Reconciles `sectionMeta` (`order`, `hiddenSections`, `customTitles`): auto-syncs when omitted during custom section add/delete, rejects duplicate/unknown/omitted active keys when explicitly submitted.
+- **Service, Controller & Routes (`server/src/services/resumeBuilderService.js`, `resumeBuilderController.js`, `resumeBuilderRoutes.js`, `server/src/app.js`)**:
+  - Endpoints mounted under `protect` + route-scoped `express.json({ limit: "256kb" })` before global JSON middleware (`413 PAYLOAD_TOO_LARGE` above 256 KB):
+    - `POST /api/resumes` (`201`): empty `{}` or populated draft; returns serialized full resume (`revision: 1`, omits `user`/`__v`).
+    - `GET /api/resumes` (`200`): paginated metadata (`page`, `limit <= 50`, `{ updatedAt: -1, _id: -1 }`, `sectionCount` = populated section count) excluding `personalInfo` and full content.
+    - `GET /api/resumes/:id` (`200` / `400` / `404`), `PATCH /api/resumes/:id` (`200` / `400` / `404` / `409 REVISION_CONFLICT`), `DELETE /api/resumes/:id` (`200` / `400` / `404`).
+  - **PATCH & Concurrency Semantics**: Scalars replace; omitted fields preserve; `personalInfo`, `sectionMeta`, `templateSettings` merge supplied subkeys; arrays replace completely (`[]` clears); no-op normalized PATCH succeeds (`200`, `unchanged: true`) without bumping `revision`; empty PATCH returns `400`; mutations execute atomic `{ _id, user, revision: baseRevision }` CAS `$set` + `$inc: { revision: 1 }`.
+
+### Created & Modified Files (Phase 2.1)
+- Created: `server/src/config/resumeTemplateConfig.js`, `server/src/models/Resume.js`, `server/src/utils/resumeBuilderValidator.js`, `server/src/services/resumeBuilderService.js`, `server/src/controllers/resumeBuilderController.js`, `server/src/routes/resumeBuilderRoutes.js`, `server/tests/phase2_1_resume_builder.test.js`.
+- Modified: `server/src/app.js`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Backend automated tests (`cd server && npm test`): **102/102 passing** (unit + in-memory store Express route tests, zero external DB/AI key required).
+- Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): pending final re-run right after doc update (**9/9**, `0` errors).
+- Live MongoDB verification: passed (`POST` empty/populated drafts, `GET` metadata list isolation, cross-user `404`, concurrent `Promise.all` `PATCH` yielding one `200` `revision: 2` and one `409 REVISION_CONFLICT`, `413` oversized rejection, `DELETE`).
+- Next Milestone: **Phase 2.2 — Interactive Resume Editor**.
+
+
+---
+
+## Phase 2.2 Handover Summary — Interactive Resume Editor (`feature/resume-builder`)
+
+### Implemented Changes
+- **Data Router & Workspace (`client/src/App.jsx`, `client/src/routes/navigation.js`, `client/src/pages/ResumeBuilder.jsx`)**:
+  - Migrated `App.jsx` to `createBrowserRouter` + `<RouterProvider />` for `useBlocker` unsaved-changes route protection (cleanly bypassed on explicit logout and expired sessions when `!getAuthToken()`).
+  - Connected `ResumeBuilder.jsx` cleanly to `/api/resumes` with zero auto-created drafts on mount, zero auto-copied profile data, synchronous in-flight guards (`savingInFlightRef`, `creatingInFlightRef`, `deletingInFlightRef`), request ID / `activeResumeIdRef` / `sessionEpoch` race protection, and `AUTH_SESSION_EVENT` cleanup.
+- **Schema Alignment, Validation & State Architecture (`client/src/lib/resumeTemplateSchema.js`, `resumeBuilderValidation.js`, `resumeEditorState.js`, `client/src/services/resumeBuilderApi.js`)**:
+  - Aligned `createEmptyResumeDraft()` and `RESUME_LIMITS` to backend `resume-builder-v1`, keeping single `ats-single-column-v1` template policy (`AGENTS.md` #5).
+  - Implemented client pre-save validation (UTF-8 byte ceiling `<= 256 KB` on both draft and PATCH, partial dates + flag checks, HTTP/HTTPS URLs without credentials, duplicate IDs, reserved built-in section collisions, auto-focus to first invalid section) and minimal-diff `buildResumePatchPayload`.
+  - Implemented `resumeEditorReducer` + 3-way `reconcileSaveSuccess` preserving mid-save edits/additions/deletions/reordering by stable entry ID and keeping `dirty === true` whenever newer local edits remain.
+- **Modular Editor UI (`client/src/components/resumeBuilder/*`)**:
+  - `ResumeDraftList.jsx`, `ResumeEditorToolbar.jsx`, `ResumeSectionNav.jsx`, `PersonalInfoEditor.jsx`, `SummaryEditor.jsx`, `TechnicalSkillsEditor.jsx`, `RepeatableEntrySection.jsx` (+ `BulletsEditor`), `SimpleEntryListEditor.jsx`, `CustomSectionsEditor.jsx`, `SectionSettingsModal.jsx`, and `EditorDialogs.jsx` (`UnsavedChangesDialog`, `RevisionConflictModal` with explicit confirm-to-discard checkbox, `ConfirmDeleteModal`).
+
+### Created & Modified Files (Phase 2.2)
+- Created: `client/src/services/resumeBuilderApi.js`, `client/src/lib/resumeBuilderValidation.js`, `client/src/lib/resumeEditorState.js`, `client/src/components/resumeBuilder/ResumeDraftList.jsx`, `client/src/components/resumeBuilder/ResumeEditorToolbar.jsx`, `client/src/components/resumeBuilder/ResumeSectionNav.jsx`, `client/src/components/resumeBuilder/PersonalInfoEditor.jsx`, `client/src/components/resumeBuilder/SummaryEditor.jsx`, `client/src/components/resumeBuilder/TechnicalSkillsEditor.jsx`, `client/src/components/resumeBuilder/RepeatableEntrySection.jsx`, `client/src/components/resumeBuilder/SimpleEntryListEditor.jsx`, `client/src/components/resumeBuilder/CustomSectionsEditor.jsx`, `client/src/components/resumeBuilder/SectionSettingsModal.jsx`, `client/src/components/resumeBuilder/EditorDialogs.jsx`, `client/tests/resumeBuilder.test.mjs`.
+- Modified: `client/src/App.jsx`, `client/src/routes/navigation.js`, `client/src/lib/resumeTemplateSchema.js`, `client/src/pages/ResumeBuilder.jsx`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Backend automated tests (`cd server && npm test`): **102/102 passing**.
+- Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **13/13 passing**, ESLint (`0` errors), Vite build clean.
+- Isolated Chrome CDP verification passed across Phase 1 Data Router navigation/back/forward, all 10 Resume Builder sections, Section Manager, `Save` (`Rev 2`), `useBlocker` Save & Continue (`Rev 3`), browser reload persistence, `409 REVISION_CONFLICT` recovery (`Rev 4`), Light & Dark `1440px`/`1024px`/`768px`/`390px` layouts, and cross-user Logout -> User B isolation (`0` console errors).
+- Next Milestone: **Phase 2.3 — Real-Time Resume Preview**.
+
+
+---
+
+## Phase 2.3 Handover Summary — Real-Time Resume Preview (`feature/resume-builder`)
+
+### Implemented Changes
+- **Shared Pure Preview Model (`client/src/lib/resumePreviewModel.js`)**:
+  - Converts `state.draft` deterministically without DOM/React dependencies (future PDF export parity) and never mutates `draft`.
+  - Honors `sectionMeta.order`, `hiddenSections`, `customTitles`, repeatable entry orders, `templateSettings` (`A4` default / `LETTER`, margin presets, `fontSize`, `lineSpacing`, `sectionSpacing`, monochrome `#000000` + Helvetica CSS fallback notice).
+  - Keeps populated entries visible even with empty headings; omits empty cards/sections; strips unsafe/credentialed URLs from links; preserves `C++`, `Array<T>`, `<=`, and Unicode safely as plain text.
+- **Preview UI & Responsive Workspace (`client/src/components/resumePreview/*`, `ResumeEditorToolbar.jsx`, `ResumeSectionNav.jsx`, `ResumeBuilder.jsx`)**:
+  - Built `ResumePreviewPanel`, `ResumePreviewToolbar`, `ResumeDocument`, `ResumeHeader`, `ResumeSection`, `ResumeEntry`, `ResumeBulletList`.
+  - Uses two `ResizeObserver` loops: outer stage width for `Fit` scale (`Fit`, `75%`, `100%`, `125%`) and inner unscaled `innerFlowRef` content height divided by usable printable page height (`pageSpec.heightPx - marginsPx.top - marginsPx.bottom`) for zoom-independent `Est. N page(s) (approx.)` badges + non-overlapping left-margin `P2~` indicators.
+  - Added workspace-width `ResizeObserver` (`>= 900px` enables `Split`, `< 1240px` auto-compacts Section Nav in Split mode, `< 900px` defaults to `Editor` with `Editor | Preview` switcher) without marking drafts dirty or unmounting edits.
+
+### Created & Modified Files (Phase 2.3)
+- Created: `client/src/lib/resumePreviewModel.js`, `client/src/components/resumePreview/ResumePreviewToolbar.jsx`, `client/src/components/resumePreview/ResumeHeader.jsx`, `client/src/components/resumePreview/ResumeBulletList.jsx`, `client/src/components/resumePreview/ResumeEntry.jsx`, `client/src/components/resumePreview/ResumeSection.jsx`, `client/src/components/resumePreview/ResumeDocument.jsx`, `client/src/components/resumePreview/ResumePreviewPanel.jsx`, `client/tests/resumePreview.test.mjs`.
+- Modified: `client/src/components/resumeBuilder/ResumeEditorToolbar.jsx`, `client/src/components/resumeBuilder/ResumeSectionNav.jsx`, `client/src/pages/ResumeBuilder.jsx`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Backend automated tests (`cd server && npm test`): **102/102 passing**.
+- Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **17/17 passing**, ESLint clean (`0` errors), Vite build passing.
+- Isolated Chrome CDP passed across `1440px`, `1280px`, `1024px`, `768px`, and `390px` (Light & Dark, zero backend calls during preview edits/zoom, sidebar collapse/expand, multi-page estimation, `0` console errors) with 7 synthetic screenshots verified.
+- Next Milestone: **Phase 2.4 — Fixed Template and Design Customization**.
