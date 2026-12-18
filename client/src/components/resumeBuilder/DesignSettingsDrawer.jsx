@@ -154,6 +154,7 @@ function DesignSettingsDrawer({
   onConfirmResetDefaults,
   onUndoReset,
   returnFocusRef,
+  restoreFocusOnClose = true,
 }) {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -176,9 +177,11 @@ function DesignSettingsDrawer({
       closeButtonRef.current?.focus();
     } else if (!open && wasOpenRef.current) {
       wasOpenRef.current = false;
-      returnFocusRef?.current?.focus();
+      if (restoreFocusOnClose) {
+        returnFocusRef?.current?.focus();
+      }
     }
-  }, [open, returnFocusRef]);
+  }, [open, returnFocusRef, restoreFocusOnClose]);
 
   useEffect(() => {
     if (!open) return undefined;

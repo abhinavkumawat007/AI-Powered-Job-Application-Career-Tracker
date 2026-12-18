@@ -560,4 +560,13 @@
   - Deterministic PDF import preview (`POST /api/resumes/import/preview`) + atomic `Idempotency-Key` support on `POST /api/resumes` (AI `/import/assist`, OCR, DOCX deferred).
   - Review modal (`ResumeImportModal.jsx`, `resumeImportState.js`) reusing existing section editors with unmapped block resolution, partial/unmapped acknowledgements, zero AI calls inside review, uncertain-create recovery, and `sessionEpoch` isolation.
   - Verified: `111/111` backend tests, `38/38` frontend tests, `3/3` integration tests, ESLint clean, Vite build clean, Chrome CDP verified across Light/Dark desktop & mobile.
-- Next Milestone: **Phase 2.9 — Saved Resume Management, Duplication and Autosave**.
+- Phase 2.9 (**Saved Resume Management, Duplication and Autosave**) implemented on `feature/resume-builder`:
+  - Backend: Escaped search & allowlisted sort on `GET /api/resumes` + `POST /api/resumes/:id/duplicate` (`expectedRevision` `409`, user-scoped `Idempotency-Key` replay even post-source edit/deletion, independent copies).
+  - Frontend: `ResumeDraftList` search/sort/rename/duplicate/quick PDF download, `DuplicateChoiceModal` (`Save & Duplicate` / `Duplicate Saved Version` / `Cancel`), `1500ms` debounced single-flight autosave coordinator (`resumeAutosave.js`), `analyzeUncertainServerState` read-only comparison, `409`/`404`/offline/validation handling, user-scoped Autosave On/Off toggle, and session timer cleanup.
+  - Carry-forward check fixed trailing `-` cleanup on dated lines and adaptive sidebar column gutter detection in `resumeImportService.js`.
+  - Live MongoDB verified partial unique index `{ user: 1, importIdempotencyKey: 1 }` and concurrent duplicate/import idempotency; Chrome CDP passed across `1440px`/`768px`/`390px` (Light/Dark, two-tab `409`, offline/uncertain recovery, logout timer cancellation).
+- Phase 2.10 (**Final Testing and Acceptance**) complete on `feature/resume-builder`:
+  - Isolated `mongodb_integration` CI job added to `.github/workflows/ci.yml` (`server/tests/mongodb/phase2_10_mongodb.test.js` / `npm run test:mongo`); zero-skip standalone backend suite (`118/118`), `phase2_10_security_audit.test.js`, and 8-layout independent `phase2_10_acceptance.test.js` passing under both **Node `v22.14.0`** clean `npm ci` and **Node `v26.15.0`**.
+  - Importer P2 fixes applied cleanly in `resumeImportService.js` (`Staff Engineer ( )` parens strip + section-scoped consumed IDs preventing duplicate-bullet false unmapped blocks).
+  - Updated `README.md` with full Phase 2 documentation and placement demo checklist; audited fonts/licenses (`LICENSE.OFL.txt`), `.gitignore`, `server/uploads` (`0` files), and `npm audit --omit=dev` (`0` prod vulns in `server` & `client`).
+- Next Step: Final Phase 2 review & user approval to commit/push, then **Phase 3 — Intelligent Skill Gap Analysis**.

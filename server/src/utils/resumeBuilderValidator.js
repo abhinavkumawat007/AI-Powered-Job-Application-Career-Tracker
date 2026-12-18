@@ -1751,7 +1751,7 @@ const parsePaginationQuery = (query = {}) => {
 
   let page = 1;
   if (rawPage !== undefined && rawPage !== "") {
-    if (!/^\d+$/.test(String(rawPage))) {
+    if (Array.isArray(rawPage) || typeof rawPage === "object" || !/^\d+$/.test(String(rawPage))) {
       throw new ResumeValidationError("page must be a positive integer.");
     }
     page = Number(rawPage);
@@ -1762,7 +1762,7 @@ const parsePaginationQuery = (query = {}) => {
 
   let limit = 20;
   if (rawLimit !== undefined && rawLimit !== "") {
-    if (!/^\d+$/.test(String(rawLimit))) {
+    if (Array.isArray(rawLimit) || typeof rawLimit === "object" || !/^\d+$/.test(String(rawLimit))) {
       throw new ResumeValidationError("limit must be a positive integer.");
     }
     limit = Number(rawLimit);
@@ -1774,8 +1774,160 @@ const parsePaginationQuery = (query = {}) => {
   return { page, limit };
 };
 
+const MAX_LIST_SEARCH_LENGTH = 100;
+
+const LIST_SORT_SPEC_MAP = Object.freeze({
+  updated_desc: Object.freeze({ sort: Object.freeze({ updatedAt: -1, _id: -1 }), collation: null }),
+  updated_asc: Object.freeze({ sort: Object.freeze({ updatedAt: 1, _id: 1 }), collation: null }),
+  created_desc: Object.freeze({ sort: Object.freeze({ createdAt: -1, _id: -1 }), collation: null }),
+  created_asc: Object.freeze({ sort: Object.freeze({ createdAt: 1, _id: 1 }), collation: null }),
+  title_asc: Object.freeze({
+    sort: Object.freeze({ title: 1, updatedAt: -1, _id: -1 }),
+    collation: Object.freeze({ locale: "en", strength: 2 }),
+  }),
+  title_desc: Object.freeze({
+    sort: Object.freeze({ title: -1, updatedAt: -1, _id: -1 }),
+    collation: Object.freeze({ locale: "en", strength: 2 }),
+  }),
+});
+
+const escapeRegexLiteral = (value) =>
+  String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const parseListResumesQuery = (query = {}) => {
+  if (!isPlainObject(query)) {
+    throw new ResumeValidationError("Query parameters must be an object.");
+  }
+
+  const { page, limit } = parsePaginationQuery(query);
+
+  let search = "";
+  if (query.search !== undefined && query.search !== null) {
+    if (typeof query.search !== "string") {
+      throw new ResumeValidationError("search query parameter must be a string.");
+    }
+    if (UNSAFE_CONTROL_CHAR_REGEX.test(query.search)) {
+      throw new ResumeValidationError("search query contains disallowed control characters.");
+    }
+    search = query.search.trim();
+    if (search.length > MAX_LIST_SEARCH_LENGTH) {
+      throw new ResumeValidationError(
+        `search query exceeds maximum length of ${MAX_LIST_SEARCH_LENGTH} characters.`
+      );
+    }
+  }
+
+  let sortKey = "updated_desc";
+  if (query.sort !== undefined && query.sort !== null && query.sort !== "") {
+    if (typeof query.sort !== "string") {
+      throw new ResumeValidationError("sort query parameter must be a string.");
+    }
+    const cleanSort = query.sort.trim();
+    if (!Object.prototype.hasOwnProperty.call(LIST_SORT_SPEC_MAP, cleanSort)) {
+      throw new ResumeValidationError(
+        `Unsupported sort option "${cleanSort}". Allowed values: ${Object.keys(LIST_SORT_SPEC_MAP).join(", ")}.`
+      );
+    }
+    sortKey = cleanSort;
+  }
+
+  return {
+    page,
+    limit,
+    search,
+    searchRegex: search ? new RegExp(escapeRegexLiteral(search), "i") : null,
+    sortKey,
+    sortSpec: LIST_SORT_SPEC_MAP[sortKey],
+  };
+};
+
+const DUPLICATE_ALLOWED_FIELDS = new Set(["title", "expectedRevision"]);
+
+const buildDuplicateTitle = (originalTitle, requestedTitle = null) => {
+  if (typeof requestedTitle === "string" && requestedTitle.trim().length > 0) {
+    return requestedTitle.trim();
+  }
+  const base =
+    typeof originalTitle === "string" && originalTitle.trim().length > 0
+      ? originalTitle.trim()
+      : "Untitled Resume";
+  const suffix = " (Copy)";
+  const maxBaseLength = 120 - suffix.length;
+  const codePoints = Array.from(base);
+  const clippedBase =
+    codePoints.length > maxBaseLength
+      ? codePoints.slice(0, maxBaseLength).join("").trimEnd()
+      : base;
+  return `${clippedBase || "Untitled Resume"}${suffix}`;
+};
+
+const parseAndValidateDuplicateRequest = (body) => {
+  if (body === undefined || body === null) {
+    return { expectedRevision: null, requestedTitle: null };
+  }
+  if (!isPlainObject(body)) {
+    throw new ResumeValidationError("Request body must be a JSON object.");
+  }
+  assertSafePayloadShape(body, "body");
+  assertAllowedKeys(body, DUPLICATE_ALLOWED_FIELDS, "POST /api/resumes/:id/duplicate");
+
+  let expectedRevision = null;
+  if (body.expectedRevision !== undefined && body.expectedRevision !== null) {
+    if (
+      typeof body.expectedRevision !== "number" ||
+      !Number.isSafeInteger(body.expectedRevision) ||
+      body.expectedRevision < 1
+    ) {
+      throw new ResumeValidationError(
+        "expectedRevision must be a positive safe integer."
+      );
+    }
+    expectedRevision = body.expectedRevision;
+  }
+
+  let requestedTitle = null;
+  if (body.title !== undefined && body.title !== null) {
+    requestedTitle = normalizePlainText(body.title, {
+      fieldName: "title",
+      maxLength: 120,
+    });
+    if (!requestedTitle) {
+      throw new ResumeValidationError("title cannot be blank when provided.");
+    }
+  }
+
+  return { expectedRevision, requestedTitle };
+};
+
+const buildValidatedDuplicatePayload = (
+  sourceDoc,
+  { requestedTitle = null, now = new Date() } = {}
+) => {
+  const cleanSource = extractComparableState(sourceDoc || {});
+  const cloneInput = {
+    title: buildDuplicateTitle(cleanSource.title, requestedTitle),
+    templateId: cleanSource.templateId,
+    personalInfo: cleanSource.personalInfo,
+    summary: cleanSource.summary,
+    education: cleanSource.education,
+    technicalSkills: cleanSource.technicalSkills,
+    experience: cleanSource.experience,
+    projects: cleanSource.projects,
+    certifications: cleanSource.certifications,
+    achievements: cleanSource.achievements,
+    languages: cleanSource.languages,
+    customSections: cleanSource.customSections,
+    sectionMeta: cleanSource.sectionMeta,
+    templateSettings: cleanSource.templateSettings,
+  };
+
+  return buildValidatedCreatePayload(structuredClone(cloneInput), { now });
+};
+
 module.exports = {
   MAX_DOCUMENT_BYTES,
+  MAX_LIST_SEARCH_LENGTH,
+  LIST_SORT_SPEC_MAP,
   ResumeValidationError,
   isPlainObject,
   isStrictObjectId,
@@ -1784,8 +1936,13 @@ module.exports = {
   validateOptionalEmail,
   parsePartialDate,
   buildValidatedCreatePayload,
+  buildValidatedDuplicatePayload,
+  buildDuplicateTitle,
+  parseAndValidateDuplicateRequest,
   parseAndValidatePatchRequest,
   mergeAndValidateResumePatch,
   parsePaginationQuery,
+  parseListResumesQuery,
+  escapeRegexLiteral,
   toPlainCustomTitles,
 };

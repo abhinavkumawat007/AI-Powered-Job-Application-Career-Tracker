@@ -38,12 +38,20 @@ Evaluates an uploaded PDF resume across **two independent internal heuristics** 
 ### 5. AI Career Assistant (`/ai-career`)
 - Answers questions using the authenticated user's real MongoDB application records (`Applied` vs `Interview` vs `Offer` status distinction, missing-date awareness), builds calendar-aligned study roadmaps using browser/header `x-timezone` (`UTC` fallback), and renders responses safely via pure-React Markdown (`SafeMarkdown.jsx`).
 
+### 6. Single-Column ATS Resume Builder (`/resume-builder`)
+- **Fixed ATS Single-Column Schema (`resume-builder-v1`, `ats-single-column-v1`)**: Supports Personal Info, Professional Summary, Education, Technical Skills, Experience, Projects, Certifications, Achievements, Languages, and up to 5 Custom Sections with drag-free deterministic ordering, visibility toggling, custom headings, and real-time A4/US Letter preview.
+- **Native Text-Selectable PDF Export**: Lazy-loaded `PDFKit` + OFL-licensed Liberation Sans font subsets ([LICENSE.OFL.txt](./client/src/assets/fonts/LICENSE.OFL.txt)) generate searchable PDFs with safe `/Annots` hyperlinks, visible unsupported-script blocking, omitted hidden sections, and zero uploads.
+- **AI-Assisted Content Writing**: Inline targeted field improvements (`improve_wording`, `make_concise`, `correct_grammar`, `professional_tone`) with default-off optional context, factual grounding checks, explicit `503` provider failure handling, and single-step AI Undo.
+- **Integrated In-Memory Assessments**: Generates in-memory PDFs without browser downloads or DB writes to run the frozen Parse Readiness, Resume Quality, and JD Job Match engines, tracked by SHA-256 content fingerprints (**Outdated** -> **Reanalyze**).
+- **Deterministic PDF Import (`POST /api/resumes/import/preview`)**: Parses text-based PDFs up to 5 MB cleanly without AI keys, classifies mapped/ambiguous/unmapped blocks + unassociated hyperlinks for review, and enforces atomic `Idempotency-Key` creation on confirmation.
+- **Saved Resume Management, Duplication & Autosave**: Server-wide escaped title search, allowlisted sorting, pagination, inline rename, deep independent duplication (`POST /api/resumes/:id/duplicate` with `expectedRevision` and `Idempotency-Key`), quick PDF download, and single-flight `1500ms` debounced autosave with user-scoped On/Off toggle, validation/offline/deleted-resume pauses, uncertain-outcome server comparison, and HTTP `409` revision-conflict recovery.
+
 ---
 
 ## Technology Stack
 
-- **Frontend**: React 19, Vite 8, Tailwind CSS v4 (`@tailwindcss/vite`), React Router v7, Axios, Lucide React, Recharts.
-- **Backend**: Node.js (tested on v26.15.0; CI targets Node 22 LTS), Express 5, Mongoose 9, JWT (`jsonwebtoken`), `bcryptjs`, Multer (`5MB` PDF limit), `pdf-parse` v2 (`PDFParse` / `pdfjs-dist`).
+- **Frontend**: React 19, Vite 8, Tailwind CSS v4 (`@tailwindcss/vite`), React Router v7, Axios, Lucide React, Recharts, `pdfkit`.
+- **Backend**: Node.js (`>= 22.12.0`; CI targets Node 22 LTS, locally verified on both `v22.14.0` and `v26.15.0`), Express 5, Mongoose 9, JWT (`jsonwebtoken`), `bcryptjs`, Multer (`5MB` PDF limit), `pdf-parse` v2 (`PDFParse` / `pdfjs-dist`).
 - **AI Providers**: Cloud orchestration via `groq-sdk` (`openai/gpt-oss-120b` primary) and `@google/genai` (`gemini-3.1-flash-lite` secondary) with bounded timeouts, abort cancellation, circuit cooldown, and rule-based fallbacks where applicable.
 
 ---
@@ -52,41 +60,45 @@ Evaluates an uploaded PDF resume across **two independent internal heuristics** 
 
 ```text
 React SPA (Vite + Tailwind v4)
-  │  Authorization: Bearer <JWT>, x-timezone
+  │  Authorization: Bearer <JWT>, x-timezone, Idempotency-Key
   ▼
 Express 5 API (Strict CORS Allowlist + Auth Middleware + Multer 5MB PDF Guard)
-  ├── /api/auth          -> Register, Login, Profile, Change Password (bcrypt 72-byte guarded)
-  ├── /api/applications  -> User-scoped CRUD (strict schema allowlist + ObjectId validation)
-  ├── /api/resume        -> Single-parse PDF extraction + Parse Readiness & Resume Quality + AI Feedback
-  ├── /api/job-match     -> JD parser + Job Match Relevance & Mandatory Eligibility + AI Feedback
-  ├── /api/resume-improve-> Selected-text rewriting with grounding checks (503 on all-provider failure)
-  └── /api/ai/career     -> Application-grounded career assistant & calendar-aligned roadmaps (503 on failure)
+  ├── /api/auth           -> Register, Login, Profile, Change Password (bcrypt 72-byte guarded)
+  ├── /api/applications   -> User-scoped CRUD (strict schema allowlist + ObjectId validation)
+  ├── /api/resumes        -> Resume Builder CRUD, Search/Sort, /:id/duplicate, /import/preview
+  ├── /api/resume         -> Single-parse PDF extraction + Parse Readiness & Resume Quality + AI Feedback
+  ├── /api/job-match      -> JD parser + Job Match Relevance & Mandatory Eligibility + AI Feedback
+  ├── /api/resume-improve -> Selected-text rewriting with grounding checks (503 on all-provider failure)
+  └── /api/ai/career      -> Application-grounded career assistant & calendar-aligned roadmaps (503 on failure)
 ```
 
 ### Repository Structure
 ```text
-├── .github/workflows/ci.yml        # GitHub Actions CI (backend & frontend test/lint/build)
+├── .github/workflows/ci.yml        # Isolated backend, frontend, pdf_integration & mongodb_integration jobs
 ├── client/
 │   ├── src/
-│   │   ├── components/             # Layout, dashboard, resume & accessible assessment primitives
+│   │   ├── assets/fonts/           # OFL-licensed Liberation Sans TTF fonts + LICENSE.OFL.txt
+│   │   ├── components/             # Layout, dashboard, resume studio, assessment & import modals
 │   │   ├── context/                # ThemeContext & session-isolated ResumeContext
-│   │   ├── lib/                    # assessmentAdapters, applicationPayload sanitizer, safeRender
-│   │   ├── pages/                  # Landing, Login, Register, Dashboard, Applications, Analyzer, Matcher, AI
-│   │   └── services/api.js         # Axios instance, JWT interceptor & auth session event bus
-│   └── tests/                      # Client adapter & payload sanitizer unit tests
+│   │   ├── lib/                    # resumeAutosave, resumePdf*, resumeImportState, assessmentAdapters, validation
+│   │   ├── pages/                  # Landing, Login, Register, Dashboard, Applications, ResumeBuilder, Analyzer, Matcher, AI
+│   │   └── services/               # Axios API clients, JWT interceptor & auth session event bus
+│   └── tests/                      # Standalone client unit tests (mocked/pure ESM)
+├── tests/integration/              # Cross-stack PDF export, scoring parity & 8-layout import suites
 └── server/
     ├── src/
-    │   ├── config/                 # MongoDB connector & strict CORS allowlist resolver
-    │   ├── controllers/            # Auth, Applications, Resume, Job Match, Resume Improve, Career AI
-    │   ├── middlewares/            # JWT guard & Multer PDF filter
-    │   ├── models/                 # User & Application Mongoose schemas
+    │   ├── config/                 # MongoDB connector, template config & strict CORS allowlist resolver
+    │   ├── controllers/            # Auth, Applications, Resume Builder, Import, Analyzer, Matcher, Improve, AI
+    │   ├── middlewares/            # JWT guard & Multer 5MB PDF filter
+    │   ├── models/                 # User, Application & Resume (strict sub-schemas + partial unique indexes)
     │   ├── services/
     │   │   ├── ai/                 # aiService orchestrator, Groq/Gemini clients, deterministic fallback
     │   │   ├── ats/                # PDF geometry extraction, layout, field association & Parse Readiness
+    │   │   ├── resumeImport/       # Deterministic PDF-to-schema importer & block accounting
     │   │   ├── resumeQuality/      # Content parser, experience, skill evidence, impact & clarity checks
     │   │   └── jobMatch/           # JD requirement groups, matchers, eligibility & relevance engine
-    │   └── utils/                  # Canonical skill dictionary (66 skills), scoreTransparency, HMAC facts
-    └── tests/                      # Automated node --test regression suites
+    │   └── utils/                  # Canonical skills (66), resume validator, scoreTransparency, HMAC facts
+    └── tests/                      # Standalone backend suites + tests/mongodb/ isolated MongoDB concurrency suite
 ```
 
 ---
@@ -134,11 +146,17 @@ npm run dev
 
 ### 3. Automated Verification Commands
 ```bash
-# Backend deterministic & security regression suite (no DB or API keys required)
+# Backend standalone regression & security suite (no DB or API keys required)
 cd server && npm test
+
+# Backend isolated MongoDB atomic concurrency, unique index & idempotency suite
+cd server && MONGODB_URI="mongodb://127.0.0.1:27017/careerai_ci_test" npm run test:mongo
 
 # Frontend unit tests, ESLint, and production bundle check
 cd client && npm test && npm run lint && npm run build
+
+# Cross-stack PDF export round-trip, 8-layout import accuracy & scoring parity suite
+node --test tests/integration/phase2_*.test.js
 ```
 
 ---
@@ -146,19 +164,28 @@ cd client && npm test && npm run lint && npm run build
 ## Security & Trust Controls
 
 - **Authentication**: `bcryptjs` password hashing (`12` rounds) with explicit 72-byte ceiling checks to prevent silent truncation; `7d` JWT authentication (`protect` middleware); sanitized error logging.
-- **Session Isolation**: Switching accounts, logging out, or hitting HTTP `401` aborts pending frontend requests, resets `ResumeContext` (`activeResumeFile`, `lastAnalysis`), and scopes `localStorage` summaries/notifications per user ID.
-- **Authorization & Input Validation**: Application CRUD enforces `{ _id, user: req.user._id }` ownership filters, strict schema field allowlists, `$`/`.` operator rejection, strict 24-hex ObjectId checks, and strict calendar date validation.
-- **CORS**: Environment-driven `CORS_ALLOWED_ORIGINS` allowlist (`http`/`https` origins only; no wildcard `*` with credentials; fail-closed in `production`).
-- **AI Prompt & Payload Boundaries**: Resume/JD/note blocks are wrapped in `<UNTRUSTED_*>` delimiters; client-supplied `structuredFactsToken` metadata is HMAC-SHA256 verified against `userId` and resume SHA-256 hash; uploaded PDFs are cleaned up immediately after extraction.
+- **Session Isolation**: Switching accounts, logging out, or hitting HTTP `401` aborts pending frontend requests, clears debounced autosave timers, resets `ResumeContext` (`activeResumeFile`, `lastAnalysis`), and scopes `localStorage` summaries, notifications, and boolean autosave preference per user ID without caching resume text.
+- **Authorization & Input Validation**: Applications and Resume Builder enforce `{ _id, user: req.user._id }` ownership filters, strict schema field allowlists, `$`/`.` operator rejection, strict 24-hex ObjectId checks, 256 KB document size limits, and literal-escaped regex title searches.
+- **Idempotency & Optimistic Concurrency**: `PATCH /api/resumes/:id` enforces `baseRevision` matching (`409 REVISION_CONFLICT`); `POST /api/resumes` and `POST /api/resumes/:id/duplicate` enforce optional user-scoped `Idempotency-Key` replay via a partial unique MongoDB index.
+- **CORS**: Environment-driven `CORS_ALLOWED_ORIGINS` allowlist (`http`/`https` origins only; `Idempotency-Key` explicitly permitted; no wildcard `*` with credentials; fail-closed in `production`).
+- **AI Prompt & Payload Boundaries**: Resume/JD/note blocks are wrapped in `<UNTRUSTED_*>` delimiters; client-supplied `structuredFactsToken` metadata is HMAC-SHA256 verified against `userId` and resume SHA-256 hash; uploaded PDFs are cleaned up immediately after extraction or import preview.
 
 ---
 
 ## Known Limitations & Roadmap
 
 - **Internal Heuristics Only**: Scores (`Parse Readiness`, `Resume Quality`, `Job Match Relevance`) are CareerAI's internal deterministic heuristics — not universal commercial ATS acceptance guarantees or hiring probability predictions.
-- **Scope Boundaries**: OCR for scanned images and live HTTP reachability checks on resume URLs are intentionally not implemented. Deterministic grammar fluency (`wrt_grammar_nuance`) remains `Unverified` without LLM scoring.
-- **Browser Verification Scope**: Automated headless Chrome CDP checks verified responsive layouts (`1440px`, `1024px`, `768px`, `390px`), Register/Dashboard, theme toggling, Applications modal creation, Resume Analyzer PDF upload, Job Matcher, and same-tab User A -> User B session isolation (`0` console errors); manual spot-checking of AI Career Assistant and Settings UI flows is recommended before production deployment.
-- **Planned Phases**:
-  - **Phase 2**: Single-template ATS Resume Builder (`client/src/lib/resumeTemplateSchema.js`).
-  - **Phase 3–4**: Skill Gap Analysis & Career Journey analytics.
-  - **Phase 5**: Production hardening, remaining dev/dependency patching, and deployment.
+- **PDF Import & Export Boundaries**: Scanned/image-only PDFs (no OCR), DOCX files, and AI-assisted auto-mapping (`/import/assist`) are intentionally deferred; geometry checks cap at `10` pages (`geometryUnverifiedPages` reported explicitly beyond cap); PDF export supports Helvetica / bundled OFL Liberation Sans Latin, Greek, and Cyrillic glyphs and blocks visible unsupported complex scripts rather than silently corrupting text.
+- **Autosave & Concurrency**: Autosave keeps unsaved drafts in React memory (not offline `localStorage` persistence across browser refresh), uses explicit `409` conflict resolution rather than CRDT auto-merging, and does not provide snapshot-isolated offset pagination under concurrent mutations.
+- **Roadmap**:
+  - **Phases 1–2**: Complete (Core Workspace + Single-Template ATS Resume Studio).
+  - **Phases 3–4**: Intelligent Skill Gap Analysis & Career Journey analytics.
+  - **Phase 5**: Production hardening and deployment.
+
+---
+
+## Demonstration Checklist (Interview Walkthrough)
+1. **Import & Review**: Open `/resume-builder` -> **Import PDF** -> upload an independent PDF resume -> inspect mapped/unmapped blocks -> assign an unmapped block -> confirm **Create Resume** (verify 0 DB writes before confirm).
+2. **Live Edit, Design & Autosave**: Edit bullets or switch A4/US Letter in **Design** -> observe instant live preview -> wait `1.5s` for debounced autosave -> verify **Saved** + `Last saved` timestamp & reload persistence.
+3. **AI Writing & Integrated Scoring**: Use **Improve with AI** (`includeContext` default off) and **AI Undo** -> open **Analyze** -> run in-memory **Parse Readiness** / **Resume Quality** / **Job Match** -> make an edit and observe **Outdated** badge -> **Reanalyze**.
+4. **Search, Duplicate & PDF Export**: Click **Duplicate** (test **Save & Duplicate** vs **Duplicate Saved**) -> search/sort/rename cards in Drafts -> trigger **Download PDF** -> verify native selectable text and clickable hyperlinks in exported PDF.

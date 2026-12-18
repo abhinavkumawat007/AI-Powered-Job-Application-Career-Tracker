@@ -10,9 +10,11 @@ const {
 const {
   ResumeValidationError,
   buildValidatedCreatePayload,
+  buildValidatedDuplicatePayload,
+  parseAndValidateDuplicateRequest,
   parseAndValidatePatchRequest,
   mergeAndValidateResumePatch,
-  parsePaginationQuery,
+  parseListResumesQuery,
   toPlainCustomTitles,
 } = require("../utils/resumeBuilderValidator");
 
@@ -207,21 +209,163 @@ const createResumeDraft = async ({
   }
 };
 
+const computeDuplicatePayloadHash = ({
+  sourceResumeId,
+  expectedRevision,
+  requestedTitle,
+}) =>
+  computeCreatePayloadHash({
+    op: "duplicate",
+    sourceResumeId: String(sourceResumeId),
+    expectedRevision: expectedRevision ?? null,
+    requestedTitle: requestedTitle ?? null,
+  });
+
+const LIST_METADATA_PROJECTION =
+  "title templateId schemaVersion revision summary education technicalSkills experience projects certifications achievements languages customSections createdAt updatedAt";
+
+const duplicateOwnedResume = async ({
+  userId,
+  resumeId,
+  body = {},
+  idempotencyKey = null,
+  ResumeModel = Resume,
+  now = new Date(),
+}) => {
+  const { expectedRevision, requestedTitle } =
+    parseAndValidateDuplicateRequest(body);
+
+  let payloadHash = null;
+  if (idempotencyKey) {
+    payloadHash = computeDuplicatePayloadHash({
+      sourceResumeId: resumeId,
+      expectedRevision,
+      requestedTitle,
+    });
+
+    const existingReplay = await ResumeModel.findOne({
+      user: userId,
+      importIdempotencyKey: idempotencyKey,
+    }).lean();
+
+    if (existingReplay) {
+      if (existingReplay.importPayloadHash !== payloadHash) {
+        throw new ResumeValidationError(
+          "Idempotency-Key was already used for a different resume payload.",
+          {
+            statusCode: 409,
+            code: "IDEMPOTENCY_KEY_CONFLICT",
+          }
+        );
+      }
+      return {
+        status: "ok",
+        resume: serializeResumeFull(existingReplay),
+        idempotentReplay: true,
+      };
+    }
+  }
+
+  const sourceDoc = await ResumeModel.findOne({
+    _id: resumeId,
+    user: userId,
+  }).lean();
+
+  if (!sourceDoc) {
+    return { status: "not_found" };
+  }
+
+  if (
+    expectedRevision !== null &&
+    sourceDoc.revision !== expectedRevision
+  ) {
+    return {
+      status: "conflict",
+      currentRevision: sourceDoc.revision,
+    };
+  }
+
+  const validatedCopy = buildValidatedDuplicatePayload(sourceDoc, {
+    requestedTitle,
+    now,
+  });
+
+  if (!idempotencyKey) {
+    const created = await ResumeModel.create({
+      ...validatedCopy,
+      user: userId,
+    });
+    return {
+      status: "ok",
+      resume: serializeResumeFull(created),
+      idempotentReplay: false,
+    };
+  }
+
+  try {
+    const created = await ResumeModel.create({
+      ...validatedCopy,
+      user: userId,
+      importIdempotencyKey: idempotencyKey,
+      importPayloadHash: payloadHash,
+    });
+    return {
+      status: "ok",
+      resume: serializeResumeFull(created),
+      idempotentReplay: false,
+    };
+  } catch (error) {
+    if (error?.code === 11000) {
+      const existing = await ResumeModel.findOne({
+        user: userId,
+        importIdempotencyKey: idempotencyKey,
+      }).lean();
+
+      if (existing) {
+        if (existing.importPayloadHash !== payloadHash) {
+          throw new ResumeValidationError(
+            "Idempotency-Key was already used for a different resume payload.",
+            {
+              statusCode: 409,
+              code: "IDEMPOTENCY_KEY_CONFLICT",
+            }
+          );
+        }
+        return {
+          status: "ok",
+          resume: serializeResumeFull(existing),
+          idempotentReplay: true,
+        };
+      }
+    }
+    throw error;
+  }
+};
+
 const listUserResumes = async ({
   userId,
   query = {},
   ResumeModel = Resume,
 }) => {
-  const { page, limit } = parsePaginationQuery(query);
+  const { page, limit, search, searchRegex, sortKey, sortSpec } =
+    parseListResumesQuery(query);
   const skip = (page - 1) * limit;
+  const filter = searchRegex
+    ? { user: userId, title: searchRegex }
+    : { user: userId };
+
+  let cursor = ResumeModel.find(filter);
+  if (typeof cursor.select === "function") {
+    cursor = cursor.select(LIST_METADATA_PROJECTION);
+  }
+  if (sortSpec.collation && typeof cursor.collation === "function") {
+    cursor = cursor.collation(sortSpec.collation);
+  }
+  cursor = cursor.sort(sortSpec.sort).skip(skip).limit(limit);
 
   const [docs, total] = await Promise.all([
-    ResumeModel.find({ user: userId })
-      .sort({ updatedAt: -1, _id: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-    ResumeModel.countDocuments({ user: userId }),
+    cursor.lean(),
+    ResumeModel.countDocuments(filter),
   ]);
 
   return {
@@ -231,6 +375,10 @@ const listUserResumes = async ({
       limit,
       total,
       totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+    },
+    query: {
+      search,
+      sort: sortKey,
     },
   };
 };
@@ -344,6 +492,7 @@ module.exports = {
   serializeResumeSummary,
   serializeResumeFull,
   createResumeDraft,
+  duplicateOwnedResume,
   listUserResumes,
   getOwnedResume,
   updateOwnedResume,

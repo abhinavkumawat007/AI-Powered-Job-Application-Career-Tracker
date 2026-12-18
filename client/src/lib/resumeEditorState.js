@@ -471,6 +471,8 @@ export function createInitialEditorState() {
     lastSavedAt: null,
     validationErrors: {},
     conflict: null,
+    conflictModalOpen: false,
+    remoteDeleted: false,
   };
 }
 
@@ -570,8 +572,11 @@ export function resumeEditorReducer(state, action) {
         saveError: "",
         uncertainSave: false,
         unchangedNotice: false,
+        lastSavedAt: normalized.updatedAt || null,
         validationErrors: {},
         conflict: null,
+        conflictModalOpen: false,
+        remoteDeleted: false,
       };
     }
 
@@ -596,8 +601,11 @@ export function resumeEditorReducer(state, action) {
         saveError: "",
         uncertainSave: false,
         unchangedNotice: false,
+        lastSavedAt: null,
         validationErrors: {},
         conflict: null,
+        conflictModalOpen: false,
+        remoteDeleted: false,
       };
 
     case "SET_ACTIVE_SECTION":
@@ -653,7 +661,7 @@ export function resumeEditorReducer(state, action) {
 
     case "SAVE_SUCCESS": {
       const reconciledDraft = reconcileSaveSuccess({
-        submittedSnapshot: state.savingSnapshot,
+        submittedSnapshot: action.submittedSnapshot ?? state.savingSnapshot,
         serverResume: action.resume,
         currentDraft: state.draft,
       });
@@ -668,9 +676,11 @@ export function resumeEditorReducer(state, action) {
         revision: normalizedServer.revision,
         saveError: "",
         uncertainSave: false,
+        remoteDeleted: false,
         unchangedNotice: Boolean(action.unchanged),
-        lastSavedAt: new Date().toISOString(),
+        lastSavedAt: normalizedServer.updatedAt || new Date().toISOString(),
         conflict: null,
+        conflictModalOpen: false,
       };
     }
 
@@ -687,10 +697,14 @@ export function resumeEditorReducer(state, action) {
             action.message ||
             "This resume was updated elsewhere. Reload the latest version or keep your local draft to inspect before overwriting.",
         },
+        conflictModalOpen: true,
       };
 
     case "DISMISS_CONFLICT":
-      return { ...state, conflict: null };
+      return { ...state, conflictModalOpen: false };
+
+    case "OPEN_CONFLICT_MODAL":
+      return state.conflict ? { ...state, conflictModalOpen: true } : state;
 
     case "SAVE_ERROR":
       return {
@@ -699,13 +713,42 @@ export function resumeEditorReducer(state, action) {
         savingSnapshot: null,
         saveError: action.error || "Failed to save resume.",
         uncertainSave: Boolean(action.uncertain),
+        remoteDeleted: Boolean(action.remoteDeleted),
         activeSection: action.focusSection || state.activeSection,
       };
 
+    case "SET_REMOTE_DELETED":
+      return {
+        ...state,
+        saving: false,
+        savingSnapshot: null,
+        uncertainSave: false,
+        remoteDeleted: true,
+        saveError:
+          action.message ||
+          "This resume no longer exists on the server. Save your local draft as a new copy or return to drafts.",
+      };
+
     case "CLEAR_UNCERTAIN_SAVE":
-      return { ...state, uncertainSave: false, saveError: "" };
+      return { ...state, uncertainSave: false, saveError: action.keepError ? state.saveError : "" };
 
     default:
       return state;
+  }
+}
+
+export function resolveNextSideDrawer(currentDrawer = "none", intent = "close") {
+  switch (intent) {
+    case "open_design":
+      return "design";
+    case "open_analysis":
+      return "analysis";
+    case "toggle_design":
+      return currentDrawer === "design" ? "none" : "design";
+    case "toggle_analysis":
+      return currentDrawer === "analysis" ? "none" : "analysis";
+    case "close":
+    default:
+      return "none";
   }
 }

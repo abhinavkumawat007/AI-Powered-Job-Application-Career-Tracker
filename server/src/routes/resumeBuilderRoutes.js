@@ -29,6 +29,7 @@ const createResumeBuilderRouter = ({
 
   router.post("/", controller.createResume);
   router.get("/", controller.listResumes);
+  router.post("/:id/duplicate", controller.duplicateResume);
   router.get("/:id", controller.getResumeById);
   router.patch("/:id", controller.updateResume);
   router.delete("/:id", controller.deleteResume);

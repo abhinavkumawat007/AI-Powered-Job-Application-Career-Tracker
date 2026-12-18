@@ -5,6 +5,7 @@ const {
 } = require("../utils/resumeBuilderValidator");
 const {
   createResumeDraft,
+  duplicateOwnedResume,
   listUserResumes,
   getOwnedResume,
   updateOwnedResume,
@@ -50,25 +51,28 @@ const handleResumeError = (res, error, context) => {
 
 const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{8,80}$/;
 
+const extractValidatedIdempotencyKey = (req) => {
+  const rawKey =
+    typeof req.get === "function"
+      ? req.get("Idempotency-Key")
+      : req.headers?.["idempotency-key"];
+  if (rawKey === undefined || rawKey === null || String(rawKey).trim() === "") {
+    return null;
+  }
+  const cleanKey = String(rawKey).trim();
+  if (!IDEMPOTENCY_KEY_REGEX.test(cleanKey)) {
+    throw new ResumeValidationError("Invalid Idempotency-Key header format.", {
+      statusCode: 400,
+      code: "INVALID_IDEMPOTENCY_KEY",
+    });
+  }
+  return cleanKey;
+};
+
 const createResumeBuilderController = ({ ResumeModel = Resume } = {}) => {
   const createResume = async (req, res) => {
     try {
-      const rawKey =
-        typeof req.get === "function"
-          ? req.get("Idempotency-Key")
-          : req.headers?.["idempotency-key"];
-      let idempotencyKey = null;
-      if (rawKey !== undefined && rawKey !== null && String(rawKey).trim() !== "") {
-        const cleanKey = String(rawKey).trim();
-        if (!IDEMPOTENCY_KEY_REGEX.test(cleanKey)) {
-          return res.status(400).json({
-            success: false,
-            code: "INVALID_IDEMPOTENCY_KEY",
-            message: "Invalid Idempotency-Key header format.",
-          });
-        }
-        idempotencyKey = cleanKey;
-      }
+      const idempotencyKey = extractValidatedIdempotencyKey(req);
 
       const result = await createResumeDraft({
         userId: req.user._id,
@@ -94,6 +98,60 @@ const createResumeBuilderController = ({ ResumeModel = Resume } = {}) => {
     }
   };
 
+  const duplicateResume = async (req, res) => {
+    try {
+      if (!isStrictObjectId(req.params.id)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_IDENTIFIER",
+          message: "Invalid resume identifier.",
+        });
+      }
+
+      const idempotencyKey = extractValidatedIdempotencyKey(req);
+
+      const result = await duplicateOwnedResume({
+        userId: req.user._id,
+        resumeId: req.params.id,
+        body: req.body,
+        idempotencyKey,
+        ResumeModel,
+      });
+
+      if (result.status === "not_found") {
+        return res.status(404).json({
+          success: false,
+          message: "Resume not found.",
+        });
+      }
+
+      if (result.status === "conflict") {
+        return res.status(409).json({
+          success: false,
+          code: "REVISION_CONFLICT",
+          message:
+            "Source resume revision has changed. Review the latest saved version before duplicating.",
+          currentRevision: result.currentRevision,
+        });
+      }
+
+      if (result.idempotentReplay) {
+        return res.status(200).json({
+          success: true,
+          resume: result.resume,
+          idempotentReplay: true,
+        });
+      }
+
+      return res.status(201).json({
+        success: true,
+        resume: result.resume,
+      });
+    } catch (error) {
+      return handleResumeError(res, error, "duplicate");
+    }
+  };
+
   const listResumes = async (req, res) => {
     try {
       const result = await listUserResumes({
@@ -105,6 +163,7 @@ const createResumeBuilderController = ({ ResumeModel = Resume } = {}) => {
         success: true,
         resumes: result.resumes,
         pagination: result.pagination,
+        query: result.query,
       });
     } catch (error) {
       return handleResumeError(res, error, "list");
@@ -221,6 +280,7 @@ const createResumeBuilderController = ({ ResumeModel = Resume } = {}) => {
 
   return {
     createResume,
+    duplicateResume,
     listResumes,
     getResumeById,
     updateResume,

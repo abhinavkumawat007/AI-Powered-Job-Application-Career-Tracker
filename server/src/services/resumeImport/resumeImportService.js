@@ -87,7 +87,7 @@ const makeStableId = (prefix, idx) =>
 
 const stripTrailingPunct = (s) =>
   String(s || "")
-    .replace(/^[\s,;|–—-]+|[\s,;|]+$/g, "")
+    .replace(/^[\s,;|–—-]+|[\s,;|–—-]+$/g, "")
     .trim();
 
 const normalizeSpaces = (s) =>
@@ -159,7 +159,31 @@ const detectUnsupportedExportScripts = (value, locationPrefix = "", out = []) =>
  * dates/metadata, full-width headings, and true two-column vertical bands.
  */
 const reconstructCoordinatePageLines = (coordLines = [], pageWidth = 595) => {
-  const splitX = pageWidth * 0.45;
+  // Infer an actual vertical column gutter from candidate 2-cell rows when present (e.g. 1/3 sidebar or 50/50 split)
+  const gutterCandidates = [];
+  for (const l of coordLines) {
+    if (l.isRunningHeaderFooter || !Array.isArray(l.cells) || l.cells.length !== 2) continue;
+    const left = l.cells[0];
+    const right = l.cells[1];
+    if (!left?.text || !right?.text) continue;
+    const rightTrim = right.text.trim();
+    const isShortMetadata =
+      rightTrim.length <= 36 &&
+      (analyzeLineDates(rightTrim).recognized.length > 0 ||
+        /^(?:cgpa|gpa|percentage|grade|score)\b/i.test(rightTrim));
+    if (isShortMetadata) continue;
+    const gap = right.xMin - left.xMax;
+    const mid = (left.xMax + right.xMin) / 2;
+    if (gap >= 24 && mid >= pageWidth * 0.25 && mid <= pageWidth * 0.65) {
+      gutterCandidates.push(mid);
+    }
+  }
+  gutterCandidates.sort((a, b) => a - b);
+  const splitX =
+    gutterCandidates.length >= 3
+      ? gutterCandidates[Math.floor(gutterCandidates.length / 2)]
+      : pageWidth * 0.45;
+
   const result = [];
   let multiColumnBandDetected = false;
   let uncertainColumnSplits = 0;
@@ -174,9 +198,11 @@ const reconstructCoordinatePageLines = (coordLines = [], pageWidth = 595) => {
       const right = l.cells[1];
       if (!left?.text || !right?.text) return false;
       // Preserve single-entry right-aligned dates/grades/locations on unified lines
+      const rightTrim = right.text.trim();
       const rightIsTrueDateOrScore =
-        analyzeLineDates(right.text).recognized.length > 0 ||
-        /^(?:cgpa|gpa|percentage|grade|score)\b/i.test(right.text.trim());
+        rightTrim.length <= 36 &&
+        (analyzeLineDates(rightTrim).recognized.length > 0 ||
+          /^(?:cgpa|gpa|percentage|grade|score)\b/i.test(rightTrim));
       if (rightIsTrueDateOrScore) return false;
       return left.xMax <= splitX + 18 && right.xMin >= splitX - 18;
     };
@@ -452,7 +478,10 @@ const extractRangeOrSingleDates = (rawText, { allowPresent = true, allowExpected
     const startDate = cleanExpected(startRaw);
     const endDate = isPresent ? endRaw : cleanExpected(endRaw);
     const remainder = stripTrailingPunct(
-      `${text.slice(0, rangeMatch.index)} ${text.slice(rangeMatch.index + rangeMatch[0].length)}`
+      `${text.slice(0, rangeMatch.index)} ${text.slice(rangeMatch.index + rangeMatch[0].length)}`.replace(
+        /\(\s*\)|\[\s*\]/g,
+        " "
+      )
     );
     return { startDate, endDate, isPresent, remainder, ambiguous: false };
   }
@@ -471,7 +500,10 @@ const extractRangeOrSingleDates = (rawText, { allowPresent = true, allowExpected
       isExpectedFuture ||
       /\b(?:graduated|graduation|completed|issued|expires?|exp\.?)\b/i.test(text);
     const remainder = stripTrailingPunct(
-      `${text.slice(0, singleMatch.index)} ${text.slice(singleMatch.index + singleMatch[0].length)}`
+      `${text.slice(0, singleMatch.index)} ${text.slice(singleMatch.index + singleMatch[0].length)}`.replace(
+        /\(\s*\)|\[\s*\]/g,
+        " "
+      )
     );
     return {
       startDate: isEndLikely ? "" : token,
@@ -859,11 +891,15 @@ const parsePdfToResumeImportPreview = ({
   const eduRawBlocks = buckets.builtIn.education || [];
   if (eduRawBlocks.length > 0) {
     const eduEntries = segmentSectionEntries(eduRawBlocks, "education");
+    const consumedEduIds = new Set();
     eduEntries.forEach((entry, idx) => {
       const eIds = [];
       for (const line of entry.lines) {
-        const matchBlk = eduRawBlocks.find((b) => b.text === line.text && !eIds.includes(b.id));
-        if (matchBlk) eIds.push(matchBlk.id);
+        const matchBlk = eduRawBlocks.find((b) => b.text === line.text && !consumedEduIds.has(b.id));
+        if (matchBlk) {
+          consumedEduIds.add(matchBlk.id);
+          eIds.push(matchBlk.id);
+        }
       }
 
       if (education.length >= 15) {
@@ -1067,12 +1103,14 @@ const parsePdfToResumeImportPreview = ({
   const expBlocks = buckets.builtIn.experience || [];
   if (expBlocks.length > 0) {
     const expEntries = segmentSectionEntries(expBlocks, "experience");
+    const consumedExpIds = new Set();
     expEntries.forEach((entry, idx) => {
       const eIds = [];
       const entryBlockObjs = [];
       for (const line of entry.lines) {
-        const bObj = expBlocks.find((b) => b.text === line.text && !eIds.includes(b.id));
+        const bObj = expBlocks.find((b) => b.text === line.text && !consumedExpIds.has(b.id));
         if (bObj) {
+          consumedExpIds.add(bObj.id);
           eIds.push(bObj.id);
           entryBlockObjs.push(bObj);
         }
@@ -1219,12 +1257,14 @@ const parsePdfToResumeImportPreview = ({
 
   if (projBlocks.length > 0) {
     const projEntries = segmentSectionEntries(projBlocks, "projects");
+    const consumedProjIds = new Set();
     projEntries.forEach((entry, idx) => {
       const eIds = [];
       const entryBlockObjs = [];
       for (const line of entry.lines) {
-        const bObj = projBlocks.find((b) => b.text === line.text && !eIds.includes(b.id));
+        const bObj = projBlocks.find((b) => b.text === line.text && !consumedProjIds.has(b.id));
         if (bObj) {
+          consumedProjIds.add(bObj.id);
           eIds.push(bObj.id);
           entryBlockObjs.push(bObj);
         }
@@ -1400,11 +1440,15 @@ const parsePdfToResumeImportPreview = ({
   );
   if (certBlocks.length > 0) {
     const certEntries = segmentSectionEntries(certBlocks, "certifications");
+    const consumedCertIds = new Set();
     certEntries.forEach((entry, idx) => {
       const cIds = [];
       for (const line of entry.lines) {
-        const bObj = certBlocks.find((b) => b.text === line.text && !cIds.includes(b.id));
-        if (bObj) cIds.push(bObj.id);
+        const bObj = certBlocks.find((b) => b.text === line.text && !consumedCertIds.has(b.id));
+        if (bObj) {
+          consumedCertIds.add(bObj.id);
+          cIds.push(bObj.id);
+        }
       }
       if (certifications.length >= 25) {
         excessUnmappedBlocks.push({

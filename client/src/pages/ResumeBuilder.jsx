@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useBlocker } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Loader2, RotateCcw, Sparkles, X } from "lucide-react";
 
-import { getAuthToken, subscribeAuthSessionChange } from "../services/api";
+import { getAuthToken, getStoredUser, subscribeAuthSessionChange } from "../services/api";
 import { useResumeSession } from "../context/ResumeContext";
 import {
   createResume,
   deleteResumeById,
+  duplicateResumeById,
   getResumeById,
   listResumes,
   updateResumeById,
 } from "../services/resumeBuilderApi";
+import {
+  analyzeUncertainServerState,
+  DEFAULT_AUTOSAVE_DEBOUNCE_MS,
+  evaluateAutosaveEligibility,
+  generateClientIdempotencyKey,
+  LIST_SEARCH_DEBOUNCE_MS,
+  readScopedAutosavePreference,
+  writeScopedAutosavePreference,
+} from "../lib/resumeAutosave";
 import {
   applyFormattingPreset,
   createDefaultTemplateSettings,
@@ -28,6 +38,7 @@ import {
   deepClone,
   isDraftDirty,
   reconcileSaveSuccess,
+  resolveNextSideDrawer,
   resumeEditorReducer,
 } from "../lib/resumeEditorState";
 
@@ -69,6 +80,8 @@ import {
 import ResumePreviewPanel from "../components/resumePreview/ResumePreviewPanel";
 import {
   ConfirmDeleteModal,
+  DuplicateChoiceModal,
+  RenameResumeModal,
   RevisionConflictModal,
   UnsavedChangesDialog,
 } from "../components/resumeBuilder/EditorDialogs";
@@ -84,8 +97,9 @@ function ResumeBuilder() {
   const importButtonRef = useRef(null);
 
   const [sectionManagerOpen, setSectionManagerOpen] = useState(false);
-  const [designDrawerOpen, setDesignDrawerOpen] = useState(false);
-  const [analysisDrawerOpen, setAnalysisDrawerOpen] = useState(false);
+  const [activeSideDrawer, setActiveSideDrawer] = useState("none");
+  const designDrawerOpen = activeSideDrawer === "design";
+  const analysisDrawerOpen = activeSideDrawer === "analysis";
   const analyzeButtonRef = useRef(null);
   const [assessmentsByResumeId, setAssessmentsByResumeId] = useState({});
   const [jdTextByResumeId, setJdTextByResumeId] = useState({});
@@ -117,6 +131,27 @@ function ResumeBuilder() {
   const [viewPreference, setViewPreference] = useState("auto");
   const [exportingPdf, setExportingPdf] = useState(false);
   const [pdfFeedback, setPdfFeedback] = useState(null);
+
+  // Phase 2.9: Saved resume management, duplication & autosave state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [sortOption, setSortOption] = useState("updated_desc");
+  const [listCardFeedback, setListCardFeedback] = useState(null);
+  const [renamingTarget, setRenamingTarget] = useState(null);
+  const [renamingId, setRenamingId] = useState(null);
+  const [renameError, setRenameError] = useState("");
+  const [duplicatingId, setDuplicatingId] = useState(null);
+  const [downloadingPdfId, setDownloadingPdfId] = useState(null);
+  const [duplicateChoiceOpen, setDuplicateChoiceOpen] = useState(false);
+  const [duplicateChoiceBusy, setDuplicateChoiceBusy] = useState(null);
+  const [duplicateChoiceError, setDuplicateChoiceError] = useState("");
+  const [editorActionFeedback, setEditorActionFeedback] = useState(null);
+  const [autosaveEnabled, setAutosaveEnabled] = useState(() =>
+    readScopedAutosavePreference(getStoredUser())
+  );
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine === false : false
+  );
   const [aiModal, setAiModal] = useState({
     open: false,
     target: null,
@@ -158,9 +193,29 @@ function ResumeBuilder() {
   const openAbortRef = useRef(null);
   const saveAbortRef = useRef(null);
   const deleteAbortRef = useRef(null);
+  const duplicateAbortRef = useRef(null);
+  const quickExportAbortRef = useRef(null);
+  const quickExportReqIdRef = useRef(0);
   const aiAbortRef = useRef(null);
   const aiRequestIdRef = useRef(0);
   const aiInFlightRef = useRef(false);
+
+  // Phase 2.9: Autosave timers, single-flight save coordination, and uncertain-write context
+  const autosaveTimerRef = useRef(null);
+  const searchDebounceRef = useRef(null);
+  const activeSavePromiseRef = useRef(null);
+  const lastUncertainAttemptRef = useRef(null);
+
+  const clearAutosaveTimers = useCallback(() => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    if (searchDebounceRef.current !== null) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+  }, []);
 
   const stateRef = useRef(state);
   useEffect(() => {
@@ -191,23 +246,54 @@ function ResumeBuilder() {
   const dirty =
     state.mode === "editor" && isDraftDirty(state.savedResume, state.draft);
 
+  const hasBlockingUnsaved =
+    state.mode === "editor" &&
+    (dirty ||
+      state.saving ||
+      Boolean(state.conflict) ||
+      state.uncertainSave ||
+      state.remoteDeleted);
+
+  const liveValidation = useMemo(() => {
+    if (state.mode !== "editor" || !state.draft || !state.savedResume) {
+      return { valid: true, errors: {}, firstErrorMessage: "" };
+    }
+    const patchPayload = buildResumePatchPayload(
+      state.savedResume,
+      state.draft,
+      state.revision
+    );
+    if (!patchPayload) {
+      return { valid: true, errors: {}, firstErrorMessage: "" };
+    }
+    return validateResumeDraft(state.draft, { patchPayload });
+  }, [state.mode, state.draft, state.savedResume, state.revision]);
+
   const abortAllRequests = useCallback(() => {
+    clearAutosaveTimers();
     listAbortRef.current?.abort();
     openAbortRef.current?.abort();
     saveAbortRef.current?.abort();
     deleteAbortRef.current?.abort();
+    duplicateAbortRef.current?.abort();
+    quickExportAbortRef.current?.abort();
     aiAbortRef.current?.abort();
     aiRequestIdRef.current += 1;
+    quickExportReqIdRef.current += 1;
     aiInFlightRef.current = false;
     listAbortRef.current = null;
     openAbortRef.current = null;
     saveAbortRef.current = null;
     deleteAbortRef.current = null;
+    duplicateAbortRef.current = null;
+    quickExportAbortRef.current = null;
     aiAbortRef.current = null;
+    activeSavePromiseRef.current = null;
+    lastUncertainAttemptRef.current = null;
     savingInFlightRef.current = false;
     creatingInFlightRef.current = false;
     deletingInFlightRef.current = false;
-  }, []);
+  }, [clearAutosaveTimers]);
 
   const closeAiImproveModal = useCallback(() => {
     aiAbortRef.current?.abort();
@@ -233,9 +319,23 @@ function ResumeBuilder() {
     openRequestIdRef.current += 1;
     saveRequestIdRef.current += 1;
     setSectionManagerOpen(false);
-    setDesignDrawerOpen(false);
+    setActiveSideDrawer("none");
     setDesignUndoSnapshot(null);
     setPdfFeedback(null);
+    setEditorActionFeedback(null);
+    setListCardFeedback(null);
+    setRenamingTarget(null);
+    setRenamingId(null);
+    setRenameError("");
+    setDuplicatingId(null);
+    setDownloadingPdfId(null);
+    setDuplicateChoiceOpen(false);
+    setDuplicateChoiceBusy(null);
+    setDuplicateChoiceError("");
+    setSearchQuery("");
+    setDebouncedSearch("");
+    setSortOption("updated_desc");
+    setAutosaveEnabled(readScopedAutosavePreference(getStoredUser()));
     setExportingPdf(false);
     exportingInFlightRef.current = false;
     setAiUndoRecord(null);
@@ -256,6 +356,8 @@ function ResumeBuilder() {
         detail?.reason === "account_switched"
       ) {
         resetWorkspaceForSession();
+      } else if (detail?.reason === "login") {
+        setAutosaveEnabled(readScopedAutosavePreference(getStoredUser()));
       }
     });
     return () => {
@@ -265,13 +367,39 @@ function ResumeBuilder() {
     };
   }, [registerAbortCallback, resetWorkspaceForSession, abortAllRequests]);
 
+  useEffect(() => {
+    setAutosaveEnabled(readScopedAutosavePreference(getStoredUser()));
+  }, [sessionEpoch]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  const searchStateRef = useRef({ search: "", sort: "updated_desc" });
+  useEffect(() => {
+    searchStateRef.current = { search: debouncedSearch, sort: sortOption };
+  }, [debouncedSearch, sortOption]);
+
   const fetchSavedResumes = useCallback(
-    async ({ page = 1, append = false, silent = false } = {}) => {
+    async ({ page = 1, append = false, silent = false, search, sort } = {}) => {
       const epoch = getSessionEpoch();
       const reqId = ++listRequestIdRef.current;
       listAbortRef.current?.abort();
       const controller = new AbortController();
       listAbortRef.current = controller;
+
+      const resolvedSearch =
+        typeof search === "string" ? search : searchStateRef.current.search;
+      const resolvedSort =
+        typeof sort === "string" ? sort : searchStateRef.current.sort;
 
       if (!silent) {
         dispatch({ type: "LIST_START", append });
@@ -281,6 +409,8 @@ function ResumeBuilder() {
         const data = await listResumes({
           page,
           limit: 20,
+          search: resolvedSearch,
+          sort: resolvedSort,
           signal: controller.signal,
         });
         if (epoch !== getSessionEpoch() || reqId !== listRequestIdRef.current) {
@@ -314,33 +444,65 @@ function ResumeBuilder() {
   );
 
   useEffect(() => {
-    fetchSavedResumes({ page: 1, append: false });
-  }, [fetchSavedResumes]);
+    fetchSavedResumes({
+      page: 1,
+      append: false,
+      search: debouncedSearch,
+      sort: sortOption,
+    });
+  }, [fetchSavedResumes, debouncedSearch, sortOption]);
+
+  const handleSearchInputChange = (nextVal) => {
+    setSearchQuery(nextVal);
+    if (searchDebounceRef.current !== null) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    const clean = nextVal.trim();
+    if (!clean) {
+      setDebouncedSearch("");
+      return;
+    }
+    searchDebounceRef.current = setTimeout(() => {
+      searchDebounceRef.current = null;
+      setDebouncedSearch(nextVal.trim());
+    }, LIST_SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleClearSearch = () => {
+    if (searchDebounceRef.current !== null) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    setSearchQuery("");
+    setDebouncedSearch("");
+  };
 
   // Unconditional React Router v7 navigation blocker; allows logout / session expiry cleanly
   const shouldBlockRoute = useCallback(
     ({ currentLocation, nextLocation }) => {
-      if (!dirty) return false;
+      if (!hasBlockingUnsaved) return false;
       if (!getAuthToken() || nextLocation.pathname === "/login") return false;
       return currentLocation.pathname !== nextLocation.pathname;
     },
-    [dirty]
+    [hasBlockingUnsaved]
   );
   const blocker = useBlocker(shouldBlockRoute);
 
-  // Browser tab close / reload guard when dirty edits exist
+  // Browser tab close / reload guard when dirty, saving, conflicted, or unconfirmed edits exist
   useEffect(() => {
-    if (!dirty) return undefined;
+    if (!hasBlockingUnsaved) return undefined;
     const handleBeforeUnload = (event) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [dirty]);
+  }, [hasBlockingUnsaved]);
 
   const handleCreateDraft = async () => {
     if (creatingInFlightRef.current || state.loadingResume) return;
+    clearAutosaveTimers();
     creatingInFlightRef.current = true;
     const epoch = getSessionEpoch();
     const reqId = ++openRequestIdRef.current;
@@ -355,8 +517,11 @@ function ResumeBuilder() {
         return;
       }
       activeResumeIdRef.current = data.resume?._id || null;
-      setDesignDrawerOpen(false);
+      lastUncertainAttemptRef.current = null;
+      setActiveSideDrawer("none");
       setDesignUndoSnapshot(null);
+      setEditorActionFeedback(null);
+      setListCardFeedback(null);
       dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
       fetchSavedResumes({ page: 1, append: false, silent: true });
     } catch (err) {
@@ -378,6 +543,12 @@ function ResumeBuilder() {
 
   const handleOpenResume = async (resumeId) => {
     if (!resumeId || creatingInFlightRef.current) return;
+    clearAutosaveTimers();
+    saveAbortRef.current?.abort();
+    quickExportAbortRef.current?.abort();
+    quickExportReqIdRef.current += 1;
+    setDownloadingPdfId(null);
+
     const epoch = getSessionEpoch();
     const reqId = ++openRequestIdRef.current;
     activeResumeIdRef.current = resumeId;
@@ -395,9 +566,13 @@ function ResumeBuilder() {
       ) {
         return;
       }
-      setDesignDrawerOpen(false);
+      lastUncertainAttemptRef.current = null;
+      setActiveSideDrawer("none");
       setDesignUndoSnapshot(null);
       setPdfFeedback(null);
+      setEditorActionFeedback(null);
+      setListCardFeedback(null);
+      setDuplicateChoiceOpen(false);
       setAiUndoRecord(null);
       setAiUndoError("");
       closeAiImproveModal();
@@ -421,18 +596,39 @@ function ResumeBuilder() {
   const handleDeleteDraftConfirm = async () => {
     const resume = confirmTarget?.resume;
     if (!resume?._id || deletingInFlightRef.current) return;
+    clearAutosaveTimers();
     deletingInFlightRef.current = true;
     const epoch = getSessionEpoch();
     deleteAbortRef.current?.abort();
     const controller = new AbortController();
     deleteAbortRef.current = controller;
 
+    if (activeResumeIdRef.current === resume._id) {
+      saveAbortRef.current?.abort();
+    }
+
     dispatch({ type: "DELETE_START", resumeId: resume._id });
     try {
       await deleteResumeById(resume._id, { signal: controller.signal });
       if (epoch !== getSessionEpoch()) return;
+      setAssessmentsByResumeId((prev) => {
+        if (!prev[resume._id]) return prev;
+        const next = { ...prev };
+        delete next[resume._id];
+        return next;
+      });
+      setJdTextByResumeId((prev) => {
+        if (prev[resume._id] === undefined) return prev;
+        const next = { ...prev };
+        delete next[resume._id];
+        return next;
+      });
       dispatch({ type: "DELETE_SUCCESS", resumeId: resume._id });
       setConfirmTarget(null);
+      setListCardFeedback({
+        type: "success",
+        message: `Deleted "${resume.title || "Untitled Resume"}".`,
+      });
       fetchSavedResumes({ page: 1, append: false, silent: true });
     } catch (err) {
       if (err?.code === "ERR_CANCELED" || epoch !== getSessionEpoch()) return;
@@ -446,139 +642,465 @@ function ResumeBuilder() {
     }
   };
 
-  const performSave = useCallback(async () => {
-    if (savingInFlightRef.current) {
-      return { ok: false, reason: "in_flight" };
-    }
-
-    const currentState = stateRef.current;
-    if (!currentState.draft || !currentState.savedResume?._id) {
-      return { ok: false, reason: "no_draft" };
-    }
-
-    const resumeId = currentState.savedResume._id;
-    const patchPayload = buildResumePatchPayload(
-      currentState.savedResume,
-      currentState.draft,
-      currentState.revision
-    );
-
-    const validation = validateResumeDraft(currentState.draft, {
-      patchPayload,
-    });
-    if (!validation.valid) {
-      if (validation.firstInvalidSection === "design") {
-        setDesignDrawerOpen(true);
-      }
-      dispatch({
-        type: "SET_VALIDATION_ERRORS",
-        errors: validation.errors,
-        message: validation.firstErrorMessage || "Fix validation issues before saving.",
-        focusSection:
-          validation.firstInvalidSection === "design"
-            ? stateRef.current.activeSection
-            : validation.firstInvalidSection,
-      });
-      return {
-        ok: false,
-        reason: "validation",
-        message: validation.firstErrorMessage,
-      };
-    }
-
-    if (!patchPayload) {
-      return { ok: true, cleanAfterSave: true };
-    }
-
-    savingInFlightRef.current = true;
+  const handleRenameSubmit = async (cleanTitle) => {
+    if (!renamingTarget?._id || renamingId) return;
+    const targetId = renamingTarget._id;
+    const targetRev = renamingTarget.revision;
     const epoch = getSessionEpoch();
-    const reqId = ++saveRequestIdRef.current;
-    const snapshot = deepClone(currentState.draft);
-    saveAbortRef.current?.abort();
-    const controller = new AbortController();
-    saveAbortRef.current = controller;
-
-    dispatch({ type: "SAVE_START", snapshot });
+    setRenamingId(targetId);
+    setRenameError("");
 
     try {
-      const data = await updateResumeById(resumeId, patchPayload, {
-        signal: controller.signal,
+      const data = await updateResumeById(targetId, {
+        baseRevision: targetRev,
+        title: cleanTitle,
       });
-      if (
-        epoch !== getSessionEpoch() ||
-        reqId !== saveRequestIdRef.current ||
-        activeResumeIdRef.current !== resumeId
-      ) {
-        return { ok: false, reason: "stale_request" };
-      }
-
-      const reconciled = reconcileSaveSuccess({
-        submittedSnapshot: snapshot,
-        serverResume: data.resume,
-        currentDraft: stateRef.current.draft,
+      if (epoch !== getSessionEpoch()) return;
+      setRenamingTarget(null);
+      setRenamingId(null);
+      setRenameError("");
+      setListCardFeedback({
+        type: "success",
+        message: `Renamed resume to "${data.resume?.title || cleanTitle}".`,
       });
-      const stillDirtyAfterSave = isDraftDirty(data.resume, reconciled);
-
-      dispatch({
-        type: "SAVE_SUCCESS",
-        resume: data.resume,
-        unchanged: Boolean(data.unchanged),
-      });
-
       fetchSavedResumes({ page: 1, append: false, silent: true });
-
-      return { ok: true, cleanAfterSave: !stillDirtyAfterSave };
     } catch (err) {
-      if (
-        epoch !== getSessionEpoch() ||
-        reqId !== saveRequestIdRef.current ||
-        activeResumeIdRef.current !== resumeId
-      ) {
-        return { ok: false, reason: "stale_request" };
-      }
-
+      if (epoch !== getSessionEpoch()) return;
       const status = err.response?.status;
       const errData = err.response?.data || {};
-
       if (status === 409 && errData.code === "REVISION_CONFLICT") {
-        dispatch({
-          type: "SAVE_CONFLICT",
-          currentRevision: errData.currentRevision,
-          message: errData.message,
-        });
-        return { ok: false, reason: "conflict", message: errData.message };
-      }
-
-      if (status === 400 || status === 413) {
-        const msg =
-          errData.message || "Server rejected resume update due to validation constraints.";
-        const inferred = inferSectionFromServerError(
-          msg,
-          stateRef.current.draft?.customSections || []
+        setRenameError(
+          `Another tab updated this resume to Rev ${errData.currentRevision}. Refreshing the list — close and reopen Rename to use the latest revision.`
         );
-        dispatch({
-          type: "SAVE_ERROR",
-          error: msg,
-          uncertain: false,
-          focusSection: inferred,
+        fetchSavedResumes({ page: 1, append: false, silent: true });
+      } else if (status === 404) {
+        setRenamingTarget(null);
+        setListCardFeedback({
+          type: "error",
+          message: "This resume no longer exists on the server.",
         });
-        return { ok: false, reason: "server_validation", message: msg };
+        fetchSavedResumes({ page: 1, append: false, silent: true });
+      } else {
+        setRenameError(errData.message || "Failed to rename resume.");
+      }
+      setRenamingId(null);
+    }
+  };
+
+  const handleDuplicateFromList = async (resume) => {
+    if (!resume?._id || duplicatingId) return;
+    const epoch = getSessionEpoch();
+    const idempotencyKey = generateClientIdempotencyKey("duplist");
+    duplicateAbortRef.current?.abort();
+    const controller = new AbortController();
+    duplicateAbortRef.current = controller;
+    setDuplicatingId(resume._id);
+    setListCardFeedback(null);
+
+    try {
+      const data = await duplicateResumeById(
+        resume._id,
+        { expectedRevision: resume.revision },
+        { signal: controller.signal, idempotencyKey }
+      );
+      if (epoch !== getSessionEpoch()) return;
+      setListCardFeedback({
+        type: "success",
+        message: `Duplicated as "${data.resume?.title || "Untitled Resume (Copy)"}".`,
+      });
+      fetchSavedResumes({ page: 1, append: false, silent: true });
+    } catch (err) {
+      if (err?.code === "ERR_CANCELED" || epoch !== getSessionEpoch()) return;
+      const status = err.response?.status;
+      const errData = err.response?.data || {};
+      if (status === 409) {
+        setListCardFeedback({
+          type: "error",
+          message:
+            errData.message ||
+            "This resume changed on the server. Refreshed saved resumes.",
+        });
+        fetchSavedResumes({ page: 1, append: false, silent: true });
+      } else if (status === 404) {
+        setListCardFeedback({
+          type: "error",
+          message: "Source resume no longer exists on the server.",
+        });
+        fetchSavedResumes({ page: 1, append: false, silent: true });
+      } else {
+        setListCardFeedback({
+          type: "error",
+          message: errData.message || "Failed to duplicate saved resume.",
+        });
+      }
+    } finally {
+      if (epoch === getSessionEpoch()) {
+        setDuplicatingId(null);
+      }
+    }
+  };
+
+  const handleQuickDownloadFromList = async (resume) => {
+    if (!resume?._id || downloadingPdfId || exportingInFlightRef.current) return;
+    const epoch = getSessionEpoch();
+    const reqId = ++quickExportReqIdRef.current;
+    quickExportAbortRef.current?.abort();
+    const controller = new AbortController();
+    quickExportAbortRef.current = controller;
+
+    setDownloadingPdfId(resume._id);
+    setListCardFeedback(null);
+
+    try {
+      const data = await getResumeById(resume._id, { signal: controller.signal });
+      if (
+        disposedRef.current ||
+        epoch !== getSessionEpoch() ||
+        reqId !== quickExportReqIdRef.current ||
+        stateRef.current.mode !== "list"
+      ) {
+        return;
       }
 
-      // Network drop, timeout, cancellation, or 5xx -> save outcome is uncertain
-      const uncertainMsg =
-        errData.message ||
-        "Connection interrupted before confirmation. Your local changes are preserved — check the server revision before retrying.";
-      dispatch({
-        type: "SAVE_ERROR",
-        error: uncertainMsg,
-        uncertain: true,
+      const result = await exportResumeDraftToPdf({
+        draft: data.resume,
+        isDirty: false,
+        resumeId: resume._id,
+        getSessionEpoch,
+        getActiveResumeId: () => resume._id,
+        isDisposed: () =>
+          disposedRef.current ||
+          epoch !== getSessionEpoch() ||
+          reqId !== quickExportReqIdRef.current ||
+          stateRef.current.mode !== "list",
       });
-      return { ok: false, reason: "uncertain", message: uncertainMsg };
+
+      if (
+        disposedRef.current ||
+        epoch !== getSessionEpoch() ||
+        reqId !== quickExportReqIdRef.current ||
+        result.status !== "success"
+      ) {
+        return;
+      }
+
+      const pagesLabel = `${result.pageCount} ${result.pageCount === 1 ? "page" : "pages"}`;
+      setListCardFeedback({
+        type: "success",
+        message: `Downloaded ${result.filename} (${pagesLabel}).`,
+      });
+    } catch (err) {
+      if (
+        disposedRef.current ||
+        err?.code === "ERR_CANCELED" ||
+        err?.code === "EXPORT_CANCELLED" ||
+        epoch !== getSessionEpoch() ||
+        reqId !== quickExportReqIdRef.current
+      ) {
+        return;
+      }
+      setListCardFeedback({
+        type: "error",
+        message:
+          err.response?.data?.message ||
+          err?.message ||
+          "Could not export PDF for this resume.",
+      });
     } finally {
-      savingInFlightRef.current = false;
+      if (epoch === getSessionEpoch() && reqId === quickExportReqIdRef.current) {
+        setDownloadingPdfId(null);
+      }
     }
-  }, [fetchSavedResumes, getSessionEpoch]);
+  };
+
+  const performSave = useCallback(
+    async ({ source = "manual" } = {}) => {
+      if (source === "manual" && autosaveTimerRef.current !== null) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+
+      if (savingInFlightRef.current) {
+        if (source === "autosave" || !activeSavePromiseRef.current) {
+          return { ok: false, reason: "in_flight" };
+        }
+        // Coordinate manual Save behind an in-flight autosave rather than sending an overlapping PATCH
+        const inFlightOutcome = await activeSavePromiseRef.current;
+        const postState = stateRef.current;
+        if (
+          !postState.draft ||
+          !postState.savedResume?._id ||
+          postState.conflict ||
+          postState.uncertainSave ||
+          postState.remoteDeleted
+        ) {
+          return inFlightOutcome || { ok: false, reason: "blocked" };
+        }
+        if (!isDraftDirty(postState.savedResume, postState.draft)) {
+          return {
+            ok: true,
+            cleanAfterSave: true,
+            resume: postState.savedResume,
+          };
+        }
+      }
+
+      const currentState = stateRef.current;
+      if (!currentState.draft || !currentState.savedResume?._id) {
+        return { ok: false, reason: "no_draft" };
+      }
+
+      if (currentState.remoteDeleted) {
+        return {
+          ok: false,
+          reason: "deleted",
+          message:
+            "This resume no longer exists on the server. Save your local draft as a new copy instead.",
+        };
+      }
+
+      if (currentState.conflict) {
+        return {
+          ok: false,
+          reason: "conflict",
+          message: currentState.conflict.message,
+        };
+      }
+
+      const resumeId = currentState.savedResume._id;
+      const baseRevision = currentState.revision;
+      const patchPayload = buildResumePatchPayload(
+        currentState.savedResume,
+        currentState.draft,
+        baseRevision
+      );
+
+      const validation = validateResumeDraft(currentState.draft, {
+        patchPayload,
+      });
+      if (!validation.valid) {
+        if (source === "manual") {
+          if (validation.firstInvalidSection === "design") {
+            setActiveSideDrawer("design");
+          }
+          dispatch({
+            type: "SET_VALIDATION_ERRORS",
+            errors: validation.errors,
+            message:
+              validation.firstErrorMessage ||
+              "Fix validation issues before saving.",
+            focusSection:
+              validation.firstInvalidSection === "design"
+                ? stateRef.current.activeSection
+                : validation.firstInvalidSection,
+          });
+        }
+        return {
+          ok: false,
+          reason: "validation",
+          message: validation.firstErrorMessage,
+        };
+      }
+
+      if (!patchPayload) {
+        return {
+          ok: true,
+          cleanAfterSave: true,
+          resume: currentState.savedResume,
+        };
+      }
+
+      savingInFlightRef.current = true;
+      const epoch = getSessionEpoch();
+      const reqId = ++saveRequestIdRef.current;
+      const snapshot = deepClone(currentState.draft);
+      const savedSnapshotAtStart = deepClone(currentState.savedResume);
+      saveAbortRef.current?.abort();
+      const controller = new AbortController();
+      saveAbortRef.current = controller;
+
+      dispatch({ type: "SAVE_START", snapshot });
+
+      const runPromise = (async () => {
+        try {
+          const data = await updateResumeById(resumeId, patchPayload, {
+            signal: controller.signal,
+          });
+          if (
+            epoch !== getSessionEpoch() ||
+            reqId !== saveRequestIdRef.current ||
+            activeResumeIdRef.current !== resumeId
+          ) {
+            return { ok: false, reason: "stale_request" };
+          }
+
+          lastUncertainAttemptRef.current = null;
+          const reconciled = reconcileSaveSuccess({
+            submittedSnapshot: snapshot,
+            serverResume: data.resume,
+            currentDraft: stateRef.current.draft,
+          });
+          const stillDirtyAfterSave = isDraftDirty(data.resume, reconciled);
+
+          dispatch({
+            type: "SAVE_SUCCESS",
+            resume: data.resume,
+            unchanged: Boolean(data.unchanged),
+          });
+
+          fetchSavedResumes({ page: 1, append: false, silent: true });
+
+          return {
+            ok: true,
+            cleanAfterSave: !stillDirtyAfterSave,
+            resume: data.resume,
+          };
+        } catch (err) {
+          if (
+            epoch !== getSessionEpoch() ||
+            reqId !== saveRequestIdRef.current ||
+            activeResumeIdRef.current !== resumeId
+          ) {
+            return { ok: false, reason: "stale_request" };
+          }
+
+          const status = err.response?.status;
+          const errData = err.response?.data || {};
+
+          if (status === 404) {
+            lastUncertainAttemptRef.current = null;
+            dispatch({
+              type: "SET_REMOTE_DELETED",
+              message:
+                "This resume no longer exists on the server (it may have been deleted in another tab). Your local text is preserved — save it as a new resume copy.",
+            });
+            return {
+              ok: false,
+              reason: "deleted",
+              message: "Resume no longer exists on the server.",
+            };
+          }
+
+          if (status === 409 && errData.code === "REVISION_CONFLICT") {
+            lastUncertainAttemptRef.current = null;
+            dispatch({
+              type: "SAVE_CONFLICT",
+              currentRevision: errData.currentRevision,
+              message: errData.message,
+            });
+            return { ok: false, reason: "conflict", message: errData.message };
+          }
+
+          if (status === 400 || status === 413) {
+            lastUncertainAttemptRef.current = null;
+            const msg =
+              errData.message ||
+              "Server rejected resume update due to validation constraints.";
+            const inferred = inferSectionFromServerError(
+              msg,
+              stateRef.current.draft?.customSections || []
+            );
+            dispatch({
+              type: "SAVE_ERROR",
+              error: msg,
+              uncertain: false,
+              focusSection: inferred,
+            });
+            return { ok: false, reason: "server_validation", message: msg };
+          }
+
+          // Network drop, timeout, cancellation, or 5xx -> store submitted snapshot & pause retries until server is checked
+          lastUncertainAttemptRef.current = {
+            resumeId,
+            baseRevision,
+            savedSnapshotAtStart,
+            snapshot,
+          };
+          const uncertainMsg =
+            errData.message ||
+            "Connection interrupted before confirmation. Your local changes are preserved — check server status before retrying.";
+          dispatch({
+            type: "SAVE_ERROR",
+            error: uncertainMsg,
+            uncertain: true,
+          });
+          return { ok: false, reason: "uncertain", message: uncertainMsg };
+        } finally {
+          if (reqId === saveRequestIdRef.current) {
+            savingInFlightRef.current = false;
+            activeSavePromiseRef.current = null;
+          }
+        }
+      })();
+
+      activeSavePromiseRef.current = runPromise;
+      return runPromise;
+    },
+    [fetchSavedResumes, getSessionEpoch]
+  );
+
+  // Debounced 1500ms autosave coordinator reusing performSave()
+  useEffect(() => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+
+    const eligibility = evaluateAutosaveEligibility({
+      mode: state.mode,
+      savedResume: state.savedResume,
+      draft: state.draft,
+      dirty,
+      validationValid: liveValidation.valid,
+      autosaveEnabled,
+      saving: state.saving,
+      conflict: state.conflict,
+      uncertainSave: state.uncertainSave,
+      remoteDeleted: state.remoteDeleted,
+      isOffline,
+    });
+
+    if (!eligibility.shouldSchedule) {
+      return undefined;
+    }
+
+    const scheduledEpoch = getSessionEpoch();
+    const scheduledResumeId = state.savedResume._id;
+
+    autosaveTimerRef.current = setTimeout(() => {
+      autosaveTimerRef.current = null;
+      if (
+        disposedRef.current ||
+        scheduledEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== scheduledResumeId ||
+        stateRef.current.mode !== "editor"
+      ) {
+        return;
+      }
+      performSave({ source: "autosave" });
+    }, DEFAULT_AUTOSAVE_DEBOUNCE_MS);
+
+    return () => {
+      if (autosaveTimerRef.current !== null) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+    };
+  }, [
+    state.mode,
+    state.savedResume,
+    state.draft,
+    state.saving,
+    state.conflict,
+    state.uncertainSave,
+    state.remoteDeleted,
+    dirty,
+    liveValidation.valid,
+    autosaveEnabled,
+    isOffline,
+    getSessionEpoch,
+    performSave,
+  ]);
 
   const handleDownloadPdf = useCallback(async () => {
     if (exportingInFlightRef.current) return;
@@ -842,7 +1364,7 @@ function ResumeBuilder() {
     setJobMatchStatus({ loading: false, error: "" });
     if (clearAllState) {
       setImportModalOpen(false);
-      setAnalysisDrawerOpen(false);
+      setActiveSideDrawer("none");
       setAssessmentsByResumeId({});
       setJdTextByResumeId({});
     }
@@ -861,7 +1383,7 @@ function ResumeBuilder() {
   useEffect(() => {
     // Switching drafts/lists releases previous active PDF bytes and aborts in-flight requests
     abortAllAssessmentRequests(false);
-    setAnalysisDrawerOpen(false);
+    setActiveSideDrawer((prev) => (prev === "analysis" ? "none" : prev));
   }, [state.savedResume?._id, abortAllAssessmentRequests]);
 
   useEffect(() => {
@@ -1269,6 +1791,7 @@ function ResumeBuilder() {
   const handleCheckServerRevision = async () => {
     const resumeId = state.savedResume?._id;
     if (!resumeId) return;
+    clearAutosaveTimers();
     const epoch = getSessionEpoch();
     const reqId = ++openRequestIdRef.current;
     openAbortRef.current?.abort();
@@ -1278,18 +1801,47 @@ function ResumeBuilder() {
     try {
       const data = await getResumeById(resumeId, { signal: controller.signal });
       if (epoch !== getSessionEpoch() || reqId !== openRequestIdRef.current) return;
-      const latestRev = data.resume?.revision;
-      if (typeof latestRev === "number" && latestRev !== state.revision) {
+
+      const attempt = lastUncertainAttemptRef.current;
+      const analysis = analyzeUncertainServerState({
+        savedResume: attempt?.savedSnapshotAtStart || stateRef.current.savedResume,
+        submittedSnapshot: attempt?.snapshot || null,
+        serverResume: data.resume,
+        expectedBaseRevision: attempt?.baseRevision ?? stateRef.current.revision,
+      });
+
+      if (analysis.outcome === "already_applied") {
+        lastUncertainAttemptRef.current = null;
+        dispatch({
+          type: "SAVE_SUCCESS",
+          resume: data.resume,
+          submittedSnapshot: attempt?.snapshot || null,
+          unchanged: false,
+        });
+        fetchSavedResumes({ page: 1, append: false, silent: true });
+      } else if (analysis.outcome === "conflict") {
+        lastUncertainAttemptRef.current = null;
         dispatch({
           type: "SAVE_CONFLICT",
-          currentRevision: latestRev,
-          message: `The server already holds Rev ${latestRev}. Review before discarding your local draft.`,
+          currentRevision: analysis.currentRevision,
+          message: `The server already holds Rev ${analysis.currentRevision}. Review before discarding your local draft.`,
         });
       } else {
+        // Server still holds baseRevision -> write was not applied; safe to clear uncertain flag
+        lastUncertainAttemptRef.current = null;
         dispatch({ type: "CLEAR_UNCERTAIN_SAVE" });
       }
     } catch (err) {
       if (err?.code === "ERR_CANCELED" || epoch !== getSessionEpoch()) return;
+      if (err.response?.status === 404) {
+        lastUncertainAttemptRef.current = null;
+        dispatch({
+          type: "SET_REMOTE_DELETED",
+          message:
+            "This resume no longer exists on the server. Your local draft is preserved — save it as a new resume copy.",
+        });
+        return;
+      }
       dispatch({
         type: "SAVE_ERROR",
         error:
@@ -1302,6 +1854,7 @@ function ResumeBuilder() {
   const handleConfirmReloadConflict = async () => {
     const resumeId = state.savedResume?._id;
     if (!resumeId) return;
+    clearAutosaveTimers();
     setReloadingConflict(true);
     const epoch = getSessionEpoch();
     const reqId = ++openRequestIdRef.current;
@@ -1312,9 +1865,11 @@ function ResumeBuilder() {
     try {
       const data = await getResumeById(resumeId, { signal: controller.signal });
       if (epoch !== getSessionEpoch() || reqId !== openRequestIdRef.current) return;
-      setDesignDrawerOpen(false);
+      lastUncertainAttemptRef.current = null;
+      setActiveSideDrawer("none");
       setDesignUndoSnapshot(null);
       setPdfFeedback(null);
+      setEditorActionFeedback(null);
       setAiUndoRecord(null);
       setAiUndoError("");
       closeAiImproveModal();
@@ -1322,6 +1877,14 @@ function ResumeBuilder() {
       fetchSavedResumes({ page: 1, append: false, silent: true });
     } catch (err) {
       if (err?.code === "ERR_CANCELED" || epoch !== getSessionEpoch()) return;
+      if (err.response?.status === 404) {
+        dispatch({
+          type: "SET_REMOTE_DELETED",
+          message:
+            "This resume was deleted on the server. Save your local draft as a new resume copy.",
+        });
+        return;
+      }
       dispatch({
         type: "SAVE_ERROR",
         error: err.response?.data?.message || "Failed to reload latest resume version.",
@@ -1331,17 +1894,234 @@ function ResumeBuilder() {
     }
   };
 
+  const handleToggleAutosave = (nextEnabled) => {
+    if (!nextEnabled && autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    setAutosaveEnabled(Boolean(nextEnabled));
+    writeScopedAutosavePreference(getStoredUser(), Boolean(nextEnabled));
+  };
+
+  const handleRecoverDeletedAsNew = async () => {
+    const currentDraft = stateRef.current?.draft;
+    if (!currentDraft || creatingInFlightRef.current) return;
+    clearAutosaveTimers();
+    creatingInFlightRef.current = true;
+    const epoch = getSessionEpoch();
+    const idempotencyKey = generateClientIdempotencyKey("recover");
+
+    try {
+      const payload = {
+        title: `${(currentDraft.title || "Untitled Resume").trim() || "Untitled Resume"} (Recovered)`.slice(0, 120),
+        templateId: currentDraft.templateId,
+        personalInfo: currentDraft.personalInfo,
+        summary: currentDraft.summary,
+        education: currentDraft.education,
+        technicalSkills: currentDraft.technicalSkills,
+        experience: currentDraft.experience,
+        projects: currentDraft.projects,
+        certifications: currentDraft.certifications,
+        achievements: currentDraft.achievements,
+        languages: currentDraft.languages,
+        customSections: currentDraft.customSections,
+        sectionMeta: currentDraft.sectionMeta,
+        templateSettings: currentDraft.templateSettings,
+      };
+      const data = await createResume(payload, { idempotencyKey });
+      if (epoch !== getSessionEpoch()) return;
+      activeResumeIdRef.current = data.resume?._id || null;
+      lastUncertainAttemptRef.current = null;
+      dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
+      setEditorActionFeedback({
+        type: "success",
+        message: `Saved local draft as new resume "${data.resume?.title}".`,
+      });
+      fetchSavedResumes({ page: 1, append: false, silent: true });
+    } catch (err) {
+      if (epoch !== getSessionEpoch()) return;
+      dispatch({
+        type: "SAVE_ERROR",
+        error:
+          err.response?.data?.message ||
+          "Could not create a recovered copy. Review any validation issues first.",
+        remoteDeleted: true,
+      });
+    } finally {
+      creatingInFlightRef.current = false;
+    }
+  };
+
+  const handleEditorDuplicateClick = async () => {
+    const current = stateRef.current;
+    if (!current?.savedResume?._id || duplicatingId || current.remoteDeleted) return;
+
+    if (dirty || current.saving || current.uncertainSave || current.conflict) {
+      setDuplicateChoiceError("");
+      setDuplicateChoiceBusy(null);
+      setDuplicateChoiceOpen(true);
+      return;
+    }
+
+    const epoch = getSessionEpoch();
+    const resumeId = current.savedResume._id;
+    const expectedRev = current.revision;
+    const idempotencyKey = generateClientIdempotencyKey("dup");
+    setDuplicatingId(resumeId);
+    setEditorActionFeedback(null);
+
+    try {
+      const data = await duplicateResumeById(
+        resumeId,
+        { expectedRevision: expectedRev },
+        { idempotencyKey }
+      );
+      if (epoch !== getSessionEpoch()) return;
+      activeResumeIdRef.current = data.resume?._id || null;
+      lastUncertainAttemptRef.current = null;
+      setActiveSideDrawer("none");
+      setDesignUndoSnapshot(null);
+      setAiUndoRecord(null);
+      setAiUndoError("");
+      closeAiImproveModal();
+      dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
+      setEditorActionFeedback({
+        type: "success",
+        message: `Created duplicate "${data.resume?.title}". Now editing the independent copy.`,
+      });
+      fetchSavedResumes({ page: 1, append: false, silent: true });
+    } catch (err) {
+      if (epoch !== getSessionEpoch()) return;
+      if (err.response?.status === 409 && err.response?.data?.code === "REVISION_CONFLICT") {
+        dispatch({
+          type: "SAVE_CONFLICT",
+          currentRevision: err.response.data.currentRevision,
+          message: err.response.data.message,
+        });
+      } else {
+        setEditorActionFeedback({
+          type: "error",
+          message: err.response?.data?.message || "Failed to duplicate resume.",
+        });
+      }
+    } finally {
+      if (epoch === getSessionEpoch()) setDuplicatingId(null);
+    }
+  };
+
+  const handleEditorSaveAndDuplicate = async () => {
+    const epoch = getSessionEpoch();
+    setDuplicateChoiceBusy("save_and_duplicate");
+    setDuplicateChoiceError("");
+
+    const saveResult = await performSave({ source: "manual" });
+    if (epoch !== getSessionEpoch()) return;
+
+    if (!saveResult.ok) {
+      setDuplicateChoiceBusy(null);
+      setDuplicateChoiceError(
+        saveResult.message || "Save failed. Resolve errors before duplicating."
+      );
+      return;
+    }
+    if (!saveResult.cleanAfterSave) {
+      setDuplicateChoiceBusy(null);
+      setDuplicateChoiceError(
+        "Additional local edits were made while saving. Save cleanly again before Save & Duplicate."
+      );
+      return;
+    }
+
+    const latestSaved = saveResult.resume || stateRef.current.savedResume;
+    try {
+      const idempotencyKey = generateClientIdempotencyKey("dupsave");
+      const data = await duplicateResumeById(
+        latestSaved._id,
+        { expectedRevision: latestSaved.revision },
+        { idempotencyKey }
+      );
+      if (epoch !== getSessionEpoch()) return;
+      setDuplicateChoiceOpen(false);
+      setDuplicateChoiceBusy(null);
+      activeResumeIdRef.current = data.resume?._id || null;
+      lastUncertainAttemptRef.current = null;
+      setActiveSideDrawer("none");
+      setDesignUndoSnapshot(null);
+      setAiUndoRecord(null);
+      setAiUndoError("");
+      closeAiImproveModal();
+      dispatch({ type: "OPEN_SUCCESS", resume: data.resume });
+      setEditorActionFeedback({
+        type: "success",
+        message: `Saved changes and created duplicate "${data.resume?.title}".`,
+      });
+      fetchSavedResumes({ page: 1, append: false, silent: true });
+    } catch (err) {
+      if (epoch !== getSessionEpoch()) return;
+      setDuplicateChoiceBusy(null);
+      setDuplicateChoiceError(
+        err.response?.data?.message || "Saved successfully, but duplication failed. Try again."
+      );
+    }
+  };
+
+  const handleEditorDuplicateSaved = async () => {
+    const current = stateRef.current;
+    if (!current?.savedResume?._id) return;
+    const epoch = getSessionEpoch();
+    setDuplicateChoiceBusy("saved");
+    setDuplicateChoiceError("");
+
+    try {
+      const idempotencyKey = generateClientIdempotencyKey("dupraw");
+      const data = await duplicateResumeById(
+        current.savedResume._id,
+        { expectedRevision: current.revision },
+        { idempotencyKey }
+      );
+      if (epoch !== getSessionEpoch()) return;
+      setDuplicateChoiceOpen(false);
+      setDuplicateChoiceBusy(null);
+      setEditorActionFeedback({
+        type: "success",
+        message: `Duplicated saved Rev ${current.revision} as "${data.resume?.title}". Your unsaved draft remains open here.`,
+        openResumeId: data.resume?._id,
+      });
+      fetchSavedResumes({ page: 1, append: false, silent: true });
+    } catch (err) {
+      if (epoch !== getSessionEpoch()) return;
+      setDuplicateChoiceBusy(null);
+      setDuplicateChoiceError(
+        err.response?.data?.message || "Could not duplicate saved revision."
+      );
+    }
+  };
+
+  const handleOpenCopyWithUnsavedCheck = (copyId) => {
+    if (!copyId) return;
+    if (dirty || stateRef.current.saving || stateRef.current.conflict || stateRef.current.uncertainSave) {
+      setPendingNavError("");
+      setReturnToListPending(copyId);
+      return;
+    }
+    handleOpenResume(copyId);
+  };
+
   const handleBackToList = () => {
-    if (dirty) {
+    if (hasBlockingUnsaved) {
       setPendingNavError("");
       setReturnToListPending(true);
       return;
     }
+    clearAutosaveTimers();
     activeResumeIdRef.current = null;
     openAbortRef.current?.abort();
-    setDesignDrawerOpen(false);
+    saveAbortRef.current?.abort();
+    lastUncertainAttemptRef.current = null;
+    setActiveSideDrawer("none");
     setDesignUndoSnapshot(null);
     setPdfFeedback(null);
+    setEditorActionFeedback(null);
     setAiUndoRecord(null);
     setAiUndoError("");
     closeAiImproveModal();
@@ -1360,10 +2140,20 @@ function ResumeBuilder() {
   const handleUnsavedDiscard = () => {
     setPendingNavError("");
     if (returnToListPending) {
+      const targetCopyId =
+        typeof returnToListPending === "string" ? returnToListPending : null;
       setReturnToListPending(false);
+      clearAutosaveTimers();
+      saveAbortRef.current?.abort();
+      lastUncertainAttemptRef.current = null;
+      if (targetCopyId) {
+        handleOpenResume(targetCopyId);
+        return;
+      }
       activeResumeIdRef.current = null;
-      setDesignDrawerOpen(false);
+      setActiveSideDrawer("none");
       setDesignUndoSnapshot(null);
+      setEditorActionFeedback(null);
       setAiUndoRecord(null);
       setAiUndoError("");
       closeAiImproveModal();
@@ -1372,13 +2162,15 @@ function ResumeBuilder() {
       return;
     }
     if (blocker.state === "blocked") {
+      clearAutosaveTimers();
+      saveAbortRef.current?.abort();
       blocker.proceed();
     }
   };
 
   const handleUnsavedSaveAndContinue = async () => {
     setPendingNavError("");
-    const result = await performSave();
+    const result = await performSave({ source: "manual" });
     if (!result.ok) {
       setPendingNavError(
         result.message || "Could not complete save. Review errors before leaving."
@@ -1392,10 +2184,18 @@ function ResumeBuilder() {
       return;
     }
     if (returnToListPending) {
+      const targetCopyId =
+        typeof returnToListPending === "string" ? returnToListPending : null;
       setReturnToListPending(false);
+      clearAutosaveTimers();
+      if (targetCopyId) {
+        handleOpenResume(targetCopyId);
+        return;
+      }
       activeResumeIdRef.current = null;
-      setDesignDrawerOpen(false);
+      setActiveSideDrawer("none");
       setDesignUndoSnapshot(null);
+      setEditorActionFeedback(null);
       setAiUndoRecord(null);
       setAiUndoError("");
       closeAiImproveModal();
@@ -1404,6 +2204,7 @@ function ResumeBuilder() {
       return;
     }
     if (blocker.state === "blocked") {
+      clearAutosaveTimers();
       blocker.proceed();
     }
   };
@@ -1515,17 +2316,33 @@ function ResumeBuilder() {
         <ResumeDraftList
           resumes={state.resumes}
           pagination={state.pagination}
+          searchQuery={searchQuery}
+          sortOption={sortOption}
+          hasActiveSearch={Boolean(debouncedSearch)}
           loadingList={state.loadingList}
           loadingMore={state.loadingMore}
           loadingResume={state.loadingResume}
           listError={state.listError}
           loadError={state.loadError}
+          cardFeedback={listCardFeedback}
           creating={state.creating}
+          duplicatingId={duplicatingId}
+          downloadingPdfId={downloadingPdfId}
+          renamingId={renamingId}
           deletingId={state.deletingId}
+          onSearchChange={handleSearchInputChange}
+          onSortChange={(nextSort) => setSortOption(nextSort)}
+          onClearSearch={handleClearSearch}
           onCreateDraft={handleCreateDraft}
           onOpenImportModal={() => setImportModalOpen(true)}
           importButtonRef={importButtonRef}
           onOpenResume={handleOpenResume}
+          onRequestRename={(resume) => {
+            setRenameError("");
+            setRenamingTarget(resume);
+          }}
+          onRequestDuplicate={handleDuplicateFromList}
+          onQuickDownloadPdf={handleQuickDownloadFromList}
           onRequestDelete={(resume) =>
             setConfirmTarget({
               type: "draft",
@@ -1534,6 +2351,7 @@ function ResumeBuilder() {
               message: `Permanently delete "${resume.title || "Untitled Resume"}"? This action cannot be undone.`,
             })
           }
+          onDismissCardFeedback={() => setListCardFeedback(null)}
           onRetryList={() => fetchSavedResumes({ page: 1, append: false })}
           onLoadMore={() =>
             fetchSavedResumes({
@@ -1541,6 +2359,19 @@ function ResumeBuilder() {
               append: true,
             })
           }
+        />
+
+        <RenameResumeModal
+          key={renamingTarget ? `${renamingTarget._id}:${renamingTarget.revision}` : "rename-closed"}
+          target={renamingTarget}
+          busy={Boolean(renamingId)}
+          errorMessage={renameError}
+          onCancel={() => {
+            if (renamingId) return;
+            setRenamingTarget(null);
+            setRenameError("");
+          }}
+          onConfirm={handleRenameSubmit}
         />
 
         <ConfirmDeleteModal
@@ -1901,12 +2732,25 @@ function ResumeBuilder() {
   };
 
   const handleNavigateFromRecommendation = (sectionKey) => {
-    setAnalysisDrawerOpen(false);
+    setActiveSideDrawer("none");
     dispatch({ type: "SET_ACTIVE_SECTION", sectionKey });
     if (viewPreference === "preview") {
       setViewPreference(canSplit ? "split" : "editor");
     }
   };
+
+  const liveErrorCount = liveValidation.valid
+    ? 0
+    : Object.keys(liveValidation.errors || {}).length;
+  const effectiveValidationErrorCount = Math.max(
+    Object.keys(state.validationErrors || {}).length,
+    liveErrorCount
+  );
+  const toolbarSaveError =
+    state.saveError ||
+    (!liveValidation.valid && dirty && liveValidation.firstErrorMessage
+      ? `Autosave paused: ${liveValidation.firstErrorMessage}`
+      : "");
 
   return (
     <div ref={workspaceRef} className="min-w-0 space-y-6">
@@ -1917,9 +2761,15 @@ function ResumeBuilder() {
         saving={state.saving}
         conflict={state.conflict}
         uncertainSave={state.uncertainSave}
-        validationErrorCount={Object.keys(state.validationErrors || {}).length}
-        saveError={state.saveError}
-        titleError={state.validationErrors?.title}
+        remoteDeleted={state.remoteDeleted}
+        isOffline={isOffline}
+        autosaveEnabled={autosaveEnabled}
+        lastSavedAt={state.lastSavedAt}
+        validationErrorCount={effectiveValidationErrorCount}
+        saveError={toolbarSaveError}
+        titleError={
+          state.validationErrors?.title || liveValidation.errors?.title
+        }
         viewMode={resolvedViewMode}
         canSplit={canSplit}
         designDrawerOpen={designDrawerOpen}
@@ -1938,8 +2788,10 @@ function ResumeBuilder() {
                 ),
               }).isOutdated)
         )}
+        duplicating={Boolean(duplicatingId)}
         exportingPdf={exportingPdf}
         pdfFeedback={pdfFeedback}
+        actionFeedback={editorActionFeedback}
         onChangeViewMode={setViewPreference}
         onTitleChange={(nextTitle) =>
           dispatch({
@@ -1948,15 +2800,24 @@ function ResumeBuilder() {
             clearErrorKey: "title",
           })
         }
-        onSave={performSave}
+        onToggleAutosave={handleToggleAutosave}
+        onSave={() => performSave({ source: "manual" })}
+        onDuplicate={handleEditorDuplicateClick}
+        onRecoverDeletedAsNew={handleRecoverDeletedAsNew}
+        onOpenDuplicateCopy={handleOpenCopyWithUnsavedCheck}
+        onDismissActionFeedback={() => setEditorActionFeedback(null)}
         onDownloadPdf={handleDownloadPdf}
         onDismissPdfFeedback={() => setPdfFeedback(null)}
         onBackToList={handleBackToList}
         onOpenSectionManager={() => setSectionManagerOpen(true)}
-        onToggleDesignDrawer={() => setDesignDrawerOpen((prev) => !prev)}
-        onToggleAnalysisDrawer={() => setAnalysisDrawerOpen((prev) => !prev)}
+        onToggleDesignDrawer={() =>
+          setActiveSideDrawer((prev) => resolveNextSideDrawer(prev, "toggle_design"))
+        }
+        onToggleAnalysisDrawer={() =>
+          setActiveSideDrawer((prev) => resolveNextSideDrawer(prev, "toggle_analysis"))
+        }
         onCheckServerRevision={handleCheckServerRevision}
-        onOpenConflictModal={() => {}}
+        onOpenConflictModal={() => dispatch({ type: "OPEN_CONFLICT_MODAL" })}
       />
 
       {(currentResumeAssessment || currentJobMatchAssessment) && (
@@ -2028,7 +2889,7 @@ function ResumeBuilder() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setAnalysisDrawerOpen(true)}
+              onClick={() => setActiveSideDrawer("analysis")}
               className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
             >
               View Assessment
@@ -2084,9 +2945,10 @@ function ResumeBuilder() {
         validationErrors={state.validationErrors}
         undoSnapshot={designUndoSnapshot}
         returnFocusRef={designButtonRef}
-        onClose={() => setDesignDrawerOpen(false)}
+        restoreFocusOnClose={activeSideDrawer === "none"}
+        onClose={() => setActiveSideDrawer("none")}
         onViewPreviewMobile={() => {
-          setDesignDrawerOpen(false);
+          setActiveSideDrawer("none");
           setViewPreference("preview");
         }}
         onUpdateSetting={handleUpdateTemplateSetting}
@@ -2107,7 +2969,8 @@ function ResumeBuilder() {
         analyzingJobMatch={jobMatchStatus.loading}
         jobMatchError={jobMatchStatus.error}
         returnFocusRef={analyzeButtonRef}
-        onClose={() => setAnalysisDrawerOpen(false)}
+        restoreFocusOnClose={activeSideDrawer === "none"}
+        onClose={() => setActiveSideDrawer("none")}
         onChangeJobDescription={(nextJd) =>
           setJdTextByResumeId((prev) => ({
             ...prev,
@@ -2119,12 +2982,9 @@ function ResumeBuilder() {
         onAnalyzeJobMatch={handleAnalyzeJobMatchAssessment}
         onRequestJobMatchFeedback={handleRequestJobMatchAssessmentFeedback}
         onNavigateSection={handleNavigateFromRecommendation}
-        onOpenDesign={() => {
-          setAnalysisDrawerOpen(false);
-          setDesignDrawerOpen(true);
-        }}
+        onOpenDesign={() => setActiveSideDrawer("design")}
         onImproveSummary={() => {
-          setAnalysisDrawerOpen(false);
+          setActiveSideDrawer("none");
           dispatch({ type: "SET_ACTIVE_SECTION", sectionKey: "summary" });
           if (viewPreference === "preview") {
             setViewPreference(canSplit ? "split" : "editor");
@@ -2134,7 +2994,7 @@ function ResumeBuilder() {
       />
 
       <UnsavedChangesDialog
-        open={returnToListPending || blocker.state === "blocked"}
+        open={Boolean(returnToListPending) || blocker.state === "blocked"}
         saving={state.saving}
         errorMessage={pendingNavError}
         onStay={handleUnsavedStay}
@@ -2142,8 +3002,23 @@ function ResumeBuilder() {
         onSaveAndContinue={handleUnsavedSaveAndContinue}
       />
 
+      <DuplicateChoiceModal
+        open={duplicateChoiceOpen}
+        title={draft?.title}
+        revision={state.revision}
+        busyAction={duplicateChoiceBusy}
+        errorMessage={duplicateChoiceError}
+        onCancel={() => {
+          if (duplicateChoiceBusy) return;
+          setDuplicateChoiceOpen(false);
+          setDuplicateChoiceError("");
+        }}
+        onSaveAndDuplicate={handleEditorSaveAndDuplicate}
+        onDuplicateSaved={handleEditorDuplicateSaved}
+      />
+
       <RevisionConflictModal
-        conflict={state.conflict}
+        conflict={state.conflictModalOpen ? state.conflict : null}
         localRevision={state.revision}
         reloading={reloadingConflict}
         onKeepLocalDraft={() => dispatch({ type: "DISMISS_CONFLICT" })}

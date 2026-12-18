@@ -200,6 +200,7 @@ function ResumeAnalysisDrawer({
   analyzingJobMatch,
   jobMatchError,
   returnFocusRef,
+  restoreFocusOnClose = true,
   onClose,
   onChangeJobDescription,
   onAnalyzeResume,
@@ -222,9 +223,11 @@ function ResumeAnalysisDrawer({
       closeButtonRef.current?.focus();
     } else if (!open && wasOpenRef.current) {
       wasOpenRef.current = false;
-      returnFocusRef?.current?.focus();
+      if (restoreFocusOnClose) {
+        returnFocusRef?.current?.focus();
+      }
     }
-  }, [open, returnFocusRef]);
+  }, [open, returnFocusRef, restoreFocusOnClose]);
 
   useEffect(() => {
     if (!open) return undefined;
