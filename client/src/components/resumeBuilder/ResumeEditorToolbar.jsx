@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   FilePenLine,
+  FileSearch,
   Loader2,
   Palette,
   RefreshCw,
@@ -29,6 +30,10 @@ function ResumeEditorToolbar({
   canSplit,
   designDrawerOpen,
   designButtonRef,
+  analysisDrawerOpen,
+  analyzeButtonRef,
+  hasAssessment,
+  assessmentOutdated,
   exportingPdf,
   pdfFeedback,
   onChangeViewMode,
@@ -39,6 +44,7 @@ function ResumeEditorToolbar({
   onBackToList,
   onOpenSectionManager,
   onToggleDesignDrawer,
+  onToggleAnalysisDrawer,
   onCheckServerRevision,
   onOpenConflictModal,
 }) {
@@ -229,6 +235,27 @@ function ResumeEditorToolbar({
           >
             <Palette size={14} />
             Design
+          </button>
+
+          <button
+            ref={analyzeButtonRef}
+            type="button"
+            aria-expanded={Boolean(analysisDrawerOpen)}
+            onClick={onToggleAnalysisDrawer}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              analysisDrawerOpen
+                ? "border-[var(--cta-bg)] bg-[var(--cta-bg)] text-[var(--cta-fg)]"
+                : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+            }`}
+          >
+            <FileSearch size={14} />
+            <span>Analyze</span>
+            {hasAssessment && assessmentOutdated && (
+              <span
+                title="Resume changed since last analysis"
+                className="h-2 w-2 rounded-full bg-amber-500"
+              />
+            )}
           </button>
 
           <button

@@ -92,5 +92,5 @@ jobs:
         working-directory: client
         run: npm ci
 
-      - name: Run Phase 2.5 PDF extraction round-trip tests
-        run: node --test tests/integration/phase2_5_pdf_roundtrip.test.js
+      - name: Run cross-stack PDF integration & scoring parity tests
+        run: node --test tests/integration/phase2_*.test.js

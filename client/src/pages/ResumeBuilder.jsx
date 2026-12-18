@@ -52,6 +52,19 @@ import SimpleEntryListEditor from "../components/resumeBuilder/SimpleEntryListEd
 import CustomSectionsEditor from "../components/resumeBuilder/CustomSectionsEditor";
 import SectionSettingsModal from "../components/resumeBuilder/SectionSettingsModal";
 import DesignSettingsDrawer from "../components/resumeBuilder/DesignSettingsDrawer";
+import ResumeAnalysisDrawer from "../components/resumeBuilder/ResumeAnalysisDrawer";
+import {
+  analyzeBuilderJobMatchPdf,
+  analyzeBuilderResumePdf,
+  computeAssessmentDraftFingerprint,
+  computeJobDescriptionFingerprint,
+  createPdfByteCache,
+  getAssessmentFreshness,
+  getLocalDateKey,
+  getOrBuildAssessmentPdf,
+  requestBuilderJobMatchFeedback,
+  requestBuilderResumeFeedback,
+} from "../lib/resumeBuilderAssessment";
 import ResumePreviewPanel from "../components/resumePreview/ResumePreviewPanel";
 import {
   ConfirmDeleteModal,
@@ -69,6 +82,30 @@ function ResumeBuilder() {
 
   const [sectionManagerOpen, setSectionManagerOpen] = useState(false);
   const [designDrawerOpen, setDesignDrawerOpen] = useState(false);
+  const [analysisDrawerOpen, setAnalysisDrawerOpen] = useState(false);
+  const analyzeButtonRef = useRef(null);
+  const [assessmentsByResumeId, setAssessmentsByResumeId] = useState({});
+  const [jdTextByResumeId, setJdTextByResumeId] = useState({});
+  const [resumeAnalysisStatus, setResumeAnalysisStatus] = useState({
+    loading: false,
+    error: "",
+  });
+  const [jobMatchStatus, setJobMatchStatus] = useState({
+    loading: false,
+    error: "",
+  });
+  const pdfByteCacheRef = useRef(null);
+  if (!pdfByteCacheRef.current) {
+    pdfByteCacheRef.current = createPdfByteCache();
+  }
+  const resumeAnalysisAbortRef = useRef(null);
+  const jobMatchAbortRef = useRef(null);
+  const resumeAiFbAbortRef = useRef(null);
+  const jobMatchAiFbAbortRef = useRef(null);
+  const resumeAnalysisReqIdRef = useRef(0);
+  const jobMatchReqIdRef = useRef(0);
+  const resumeAiFbReqIdRef = useRef(0);
+  const jobMatchAiFbReqIdRef = useRef(0);
   const [designUndoSnapshot, setDesignUndoSnapshot] = useState(null);
   const [confirmTarget, setConfirmTarget] = useState(null);
   const [returnToListPending, setReturnToListPending] = useState(false);
@@ -779,6 +816,452 @@ function ResumeBuilder() {
     setAiUndoError("");
   }, [aiUndoRecord]);
 
+  const activeAssessmentKey = state.savedResume?._id || "__draft__";
+  const currentDraftFingerprint = computeAssessmentDraftFingerprint(state.draft);
+  const currentResumeAssessment =
+    assessmentsByResumeId[activeAssessmentKey]?.resume || null;
+  const currentJobMatchAssessment =
+    assessmentsByResumeId[activeAssessmentKey]?.jobMatch || null;
+  const currentJobDescriptionText =
+    jdTextByResumeId[activeAssessmentKey] || "";
+
+  const abortAllAssessmentRequests = useCallback((clearAllState = false) => {
+    resumeAnalysisReqIdRef.current += 1;
+    jobMatchReqIdRef.current += 1;
+    resumeAiFbReqIdRef.current += 1;
+    jobMatchAiFbReqIdRef.current += 1;
+    resumeAnalysisAbortRef.current?.abort();
+    jobMatchAbortRef.current?.abort();
+    resumeAiFbAbortRef.current?.abort();
+    jobMatchAiFbAbortRef.current?.abort();
+    pdfByteCacheRef.current?.clear();
+    setResumeAnalysisStatus({ loading: false, error: "" });
+    setJobMatchStatus({ loading: false, error: "" });
+    if (clearAllState) {
+      setAnalysisDrawerOpen(false);
+      setAssessmentsByResumeId({});
+      setJdTextByResumeId({});
+    }
+  }, []);
+
+  useEffect(() => {
+    const unregister = registerAbortCallback(() => {
+      abortAllAssessmentRequests(true);
+    });
+    return () => {
+      unregister();
+      abortAllAssessmentRequests(true);
+    };
+  }, [registerAbortCallback, abortAllAssessmentRequests]);
+
+  useEffect(() => {
+    // Switching drafts/lists releases previous active PDF bytes and aborts in-flight requests
+    abortAllAssessmentRequests(false);
+    setAnalysisDrawerOpen(false);
+  }, [state.savedResume?._id, abortAllAssessmentRequests]);
+
+  useEffect(() => {
+    // Eagerly release cached PDF bytes whenever rendered content/formatting changes
+    const resumeId = state.savedResume?._id || null;
+    const epoch = getSessionEpoch();
+    if (
+      pdfByteCacheRef.current?.hasEntry() &&
+      !pdfByteCacheRef.current.get({
+        sessionEpoch: epoch,
+        resumeId,
+        draftFingerprint: currentDraftFingerprint,
+      })
+    ) {
+      pdfByteCacheRef.current.clear();
+    }
+  }, [currentDraftFingerprint, state.savedResume?._id, getSessionEpoch]);
+
+  const handleAnalyzeResumeAssessment = useCallback(async () => {
+    const current = stateRef.current;
+    if (!current?.draft || resumeAnalysisStatus.loading) return;
+
+    const startedEpoch = getSessionEpoch();
+    const startedResumeId = activeResumeIdRef.current;
+    const assessmentKey = startedResumeId || "__draft__";
+    const snapshot = deepClone(current.draft);
+    const startedFingerprint = computeAssessmentDraftFingerprint(snapshot);
+    const startedDateKey = getLocalDateKey();
+    const reqId = ++resumeAnalysisReqIdRef.current;
+
+    // Supersede any pending AI feedback for this resume before starting a fresh analysis
+    resumeAiFbReqIdRef.current += 1;
+    resumeAiFbAbortRef.current?.abort();
+    resumeAnalysisAbortRef.current?.abort();
+    const controller = new AbortController();
+    resumeAnalysisAbortRef.current = controller;
+
+    setResumeAnalysisStatus({ loading: true, error: "" });
+
+    try {
+      const isStillValid = () =>
+        !disposedRef.current &&
+        startedEpoch === getSessionEpoch() &&
+        activeResumeIdRef.current === startedResumeId &&
+        reqId === resumeAnalysisReqIdRef.current;
+
+      const { bytes, reusedPdfBytes } = await getOrBuildAssessmentPdf({
+        draftSnapshot: snapshot,
+        draftFingerprint: startedFingerprint,
+        resumeId: startedResumeId,
+        sessionEpoch: startedEpoch,
+        cache: pdfByteCacheRef.current,
+        isStillValid,
+      });
+
+      const outcome = await analyzeBuilderResumePdf({
+        pdfBytes: bytes,
+        reusedPdfBytes,
+        signal: controller.signal,
+      });
+
+      if (!isStillValid()) return;
+
+      const nextRecord = {
+        deterministic: outcome.deterministic,
+        partialDiagnostics: outcome.partialDiagnostics,
+        draftFingerprint: startedFingerprint,
+        analyzedAt: new Date().toISOString(),
+        analyzedDateKey: startedDateKey,
+        deterministicRequestId: reqId,
+        reusedPdfBytes: outcome.reusedPdfBytes,
+        aiFeedback: null,
+        aiLoading: false,
+        aiError: "",
+      };
+
+      setAssessmentsByResumeId((prev) => ({
+        ...prev,
+        [assessmentKey]: {
+          ...(prev[assessmentKey] || {}),
+          resume: nextRecord,
+        },
+      }));
+      setResumeAnalysisStatus({
+        loading: false,
+        error: outcome.ok ? "" : outcome.errorMessage || "",
+      });
+    } catch (err) {
+      if (
+        disposedRef.current ||
+        err?.code === "ERR_CANCELED" ||
+        err?.name === "CanceledError" ||
+        err?.code === "EXPORT_CANCELLED" ||
+        startedEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== startedResumeId ||
+        reqId !== resumeAnalysisReqIdRef.current
+      ) {
+        return;
+      }
+      setResumeAnalysisStatus({
+        loading: false,
+        error:
+          err?.response?.data?.message ||
+          err?.message ||
+          "Failed to analyze resume PDF.",
+      });
+    }
+  }, [resumeAnalysisStatus.loading, getSessionEpoch]);
+
+  const handleRequestResumeAssessmentFeedback = useCallback(async () => {
+    const startedEpoch = getSessionEpoch();
+    const startedResumeId = activeResumeIdRef.current;
+    const assessmentKey = startedResumeId || "__draft__";
+    const record = assessmentsByResumeId[assessmentKey]?.resume;
+    if (!record || record.aiLoading || !record.deterministic?.resumeContext) return;
+
+    const currentFp = computeAssessmentDraftFingerprint(stateRef.current?.draft);
+    if (getAssessmentFreshness(record, currentFp).isOutdated) return;
+
+    const fbReqId = ++resumeAiFbReqIdRef.current;
+    const targetDetId = record.deterministicRequestId;
+    resumeAiFbAbortRef.current?.abort();
+    const controller = new AbortController();
+    resumeAiFbAbortRef.current = controller;
+
+    setAssessmentsByResumeId((prev) => {
+      const existing = prev[assessmentKey]?.resume;
+      if (!existing || existing.deterministicRequestId !== targetDetId) return prev;
+      return {
+        ...prev,
+        [assessmentKey]: {
+          ...(prev[assessmentKey] || {}),
+          resume: { ...existing, aiLoading: true, aiError: "" },
+        },
+      };
+    });
+
+    try {
+      const feedback = await requestBuilderResumeFeedback({
+        analyzedDeterministic: record.deterministic,
+        signal: controller.signal,
+      });
+
+      if (
+        disposedRef.current ||
+        startedEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== startedResumeId ||
+        fbReqId !== resumeAiFbReqIdRef.current
+      ) {
+        return;
+      }
+
+      setAssessmentsByResumeId((prev) => {
+        const existing = prev[assessmentKey]?.resume;
+        if (!existing || existing.deterministicRequestId !== targetDetId) return prev;
+        return {
+          ...prev,
+          [assessmentKey]: {
+            ...(prev[assessmentKey] || {}),
+            resume: {
+              ...existing,
+              aiLoading: false,
+              aiError: "",
+              aiFeedback: feedback,
+            },
+          },
+        };
+      });
+    } catch (err) {
+      if (
+        disposedRef.current ||
+        err?.code === "ERR_CANCELED" ||
+        err?.name === "CanceledError" ||
+        startedEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== startedResumeId ||
+        fbReqId !== resumeAiFbReqIdRef.current
+      ) {
+        return;
+      }
+
+      const msg =
+        err?.response?.data?.message ||
+        "AI qualitative feedback could not be loaded. Deterministic results remain intact.";
+      setAssessmentsByResumeId((prev) => {
+        const existing = prev[assessmentKey]?.resume;
+        if (!existing || existing.deterministicRequestId !== targetDetId) return prev;
+        return {
+          ...prev,
+          [assessmentKey]: {
+            ...(prev[assessmentKey] || {}),
+            resume: {
+              ...existing,
+              aiLoading: false,
+              aiError: msg,
+            },
+          },
+        };
+      });
+    }
+  }, [assessmentsByResumeId, getSessionEpoch]);
+
+  const handleAnalyzeJobMatchAssessment = useCallback(async () => {
+    const current = stateRef.current;
+    const cleanJd = String(jdTextByResumeId[activeAssessmentKey] || "").trim();
+    if (!current?.draft || jobMatchStatus.loading) return;
+    if (!cleanJd) {
+      setJobMatchStatus({
+        loading: false,
+        error: "Enter a target job description before analyzing Job Match.",
+      });
+      return;
+    }
+
+    const startedEpoch = getSessionEpoch();
+    const startedResumeId = activeResumeIdRef.current;
+    const assessmentKey = startedResumeId || "__draft__";
+    const snapshot = deepClone(current.draft);
+    const startedFingerprint = computeAssessmentDraftFingerprint(snapshot);
+    const startedJdFingerprint = computeJobDescriptionFingerprint(cleanJd);
+    const startedDateKey = getLocalDateKey();
+    const reqId = ++jobMatchReqIdRef.current;
+
+    jobMatchAiFbReqIdRef.current += 1;
+    jobMatchAiFbAbortRef.current?.abort();
+    jobMatchAbortRef.current?.abort();
+    const controller = new AbortController();
+    jobMatchAbortRef.current = controller;
+
+    setJobMatchStatus({ loading: true, error: "" });
+
+    try {
+      const isStillValid = () =>
+        !disposedRef.current &&
+        startedEpoch === getSessionEpoch() &&
+        activeResumeIdRef.current === startedResumeId &&
+        reqId === jobMatchReqIdRef.current;
+
+      const { bytes, reusedPdfBytes } = await getOrBuildAssessmentPdf({
+        draftSnapshot: snapshot,
+        draftFingerprint: startedFingerprint,
+        resumeId: startedResumeId,
+        sessionEpoch: startedEpoch,
+        cache: pdfByteCacheRef.current,
+        isStillValid,
+      });
+
+      const outcome = await analyzeBuilderJobMatchPdf({
+        pdfBytes: bytes,
+        jobDescription: cleanJd,
+        reusedPdfBytes,
+        signal: controller.signal,
+      });
+
+      if (!isStillValid()) return;
+
+      const nextRecord = {
+        deterministic: outcome.deterministic,
+        partialDiagnostics: outcome.partialDiagnostics,
+        draftFingerprint: startedFingerprint,
+        jdFingerprint: startedJdFingerprint,
+        analyzedJobDescription: cleanJd,
+        analyzedAt: new Date().toISOString(),
+        analyzedDateKey: startedDateKey,
+        deterministicRequestId: reqId,
+        reusedPdfBytes: outcome.reusedPdfBytes,
+        aiFeedback: null,
+        aiLoading: false,
+        aiError: "",
+      };
+
+      setAssessmentsByResumeId((prev) => ({
+        ...prev,
+        [assessmentKey]: {
+          ...(prev[assessmentKey] || {}),
+          jobMatch: nextRecord,
+        },
+      }));
+      setJobMatchStatus({
+        loading: false,
+        error: outcome.ok ? "" : outcome.errorMessage || "",
+      });
+    } catch (err) {
+      if (
+        disposedRef.current ||
+        err?.code === "ERR_CANCELED" ||
+        err?.name === "CanceledError" ||
+        err?.code === "EXPORT_CANCELLED" ||
+        startedEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== startedResumeId ||
+        reqId !== jobMatchReqIdRef.current
+      ) {
+        return;
+      }
+      setJobMatchStatus({
+        loading: false,
+        error:
+          err?.response?.data?.message ||
+          err?.message ||
+          "Failed to evaluate Job Match on generated PDF.",
+      });
+    }
+  }, [activeAssessmentKey, jdTextByResumeId, jobMatchStatus.loading, getSessionEpoch]);
+
+  const handleRequestJobMatchAssessmentFeedback = useCallback(async () => {
+    const startedEpoch = getSessionEpoch();
+    const startedResumeId = activeResumeIdRef.current;
+    const assessmentKey = startedResumeId || "__draft__";
+    const record = assessmentsByResumeId[assessmentKey]?.jobMatch;
+    if (!record || record.aiLoading || !record.deterministic?.resumeContext) return;
+
+    const currentFp = computeAssessmentDraftFingerprint(stateRef.current?.draft);
+    const currentJdFp = computeJobDescriptionFingerprint(
+      jdTextByResumeId[assessmentKey] || ""
+    );
+    if (
+      getAssessmentFreshness(record, currentFp, { currentJdFingerprint: currentJdFp })
+        .isOutdated
+    ) {
+      return;
+    }
+
+    const fbReqId = ++jobMatchAiFbReqIdRef.current;
+    const targetDetId = record.deterministicRequestId;
+    jobMatchAiFbAbortRef.current?.abort();
+    const controller = new AbortController();
+    jobMatchAiFbAbortRef.current = controller;
+
+    setAssessmentsByResumeId((prev) => {
+      const existing = prev[assessmentKey]?.jobMatch;
+      if (!existing || existing.deterministicRequestId !== targetDetId) return prev;
+      return {
+        ...prev,
+        [assessmentKey]: {
+          ...(prev[assessmentKey] || {}),
+          jobMatch: { ...existing, aiLoading: true, aiError: "" },
+        },
+      };
+    });
+
+    try {
+      const feedback = await requestBuilderJobMatchFeedback({
+        analyzedJobMatch: record.deterministic,
+        analyzedJobDescription: record.analyzedJobDescription,
+        signal: controller.signal,
+      });
+
+      if (
+        disposedRef.current ||
+        startedEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== startedResumeId ||
+        fbReqId !== jobMatchAiFbReqIdRef.current
+      ) {
+        return;
+      }
+
+      setAssessmentsByResumeId((prev) => {
+        const existing = prev[assessmentKey]?.jobMatch;
+        if (!existing || existing.deterministicRequestId !== targetDetId) return prev;
+        return {
+          ...prev,
+          [assessmentKey]: {
+            ...(prev[assessmentKey] || {}),
+            jobMatch: {
+              ...existing,
+              aiLoading: false,
+              aiError: "",
+              aiFeedback: feedback,
+            },
+          },
+        };
+      });
+    } catch (err) {
+      if (
+        disposedRef.current ||
+        err?.code === "ERR_CANCELED" ||
+        err?.name === "CanceledError" ||
+        startedEpoch !== getSessionEpoch() ||
+        activeResumeIdRef.current !== startedResumeId ||
+        fbReqId !== jobMatchAiFbReqIdRef.current
+      ) {
+        return;
+      }
+
+      const msg =
+        err?.response?.data?.message ||
+        "AI Job Match insights could not be loaded. Deterministic results remain intact.";
+      setAssessmentsByResumeId((prev) => {
+        const existing = prev[assessmentKey]?.jobMatch;
+        if (!existing || existing.deterministicRequestId !== targetDetId) return prev;
+        return {
+          ...prev,
+          [assessmentKey]: {
+            ...(prev[assessmentKey] || {}),
+            jobMatch: {
+              ...existing,
+              aiLoading: false,
+              aiError: msg,
+            },
+          },
+        };
+      });
+    }
+  }, [assessmentsByResumeId, jdTextByResumeId, getSessionEpoch]);
+
   const handleCheckServerRevision = async () => {
     const resumeId = state.savedResume?._id;
     if (!resumeId) return;
@@ -1396,6 +1879,14 @@ function ResumeBuilder() {
     });
   };
 
+  const handleNavigateFromRecommendation = (sectionKey) => {
+    setAnalysisDrawerOpen(false);
+    dispatch({ type: "SET_ACTIVE_SECTION", sectionKey });
+    if (viewPreference === "preview") {
+      setViewPreference(canSplit ? "split" : "editor");
+    }
+  };
+
   return (
     <div ref={workspaceRef} className="min-w-0 space-y-6">
       <ResumeEditorToolbar
@@ -1412,6 +1903,20 @@ function ResumeBuilder() {
         canSplit={canSplit}
         designDrawerOpen={designDrawerOpen}
         designButtonRef={designButtonRef}
+        analysisDrawerOpen={analysisDrawerOpen}
+        analyzeButtonRef={analyzeButtonRef}
+        hasAssessment={Boolean(currentResumeAssessment || currentJobMatchAssessment)}
+        assessmentOutdated={Boolean(
+          (currentResumeAssessment &&
+            getAssessmentFreshness(currentResumeAssessment, currentDraftFingerprint)
+              .isOutdated) ||
+            (currentJobMatchAssessment &&
+              getAssessmentFreshness(currentJobMatchAssessment, currentDraftFingerprint, {
+                currentJdFingerprint: computeJobDescriptionFingerprint(
+                  currentJobDescriptionText
+                ),
+              }).isOutdated)
+        )}
         exportingPdf={exportingPdf}
         pdfFeedback={pdfFeedback}
         onChangeViewMode={setViewPreference}
@@ -1428,9 +1933,88 @@ function ResumeBuilder() {
         onBackToList={handleBackToList}
         onOpenSectionManager={() => setSectionManagerOpen(true)}
         onToggleDesignDrawer={() => setDesignDrawerOpen((prev) => !prev)}
+        onToggleAnalysisDrawer={() => setAnalysisDrawerOpen((prev) => !prev)}
         onCheckServerRevision={handleCheckServerRevision}
         onOpenConflictModal={() => {}}
       />
+
+      {(currentResumeAssessment || currentJobMatchAssessment) && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs shadow-[var(--shadow-sm)]"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
+            {currentResumeAssessment && (() => {
+              const f = getAssessmentFreshness(
+                currentResumeAssessment,
+                currentDraftFingerprint
+              );
+              const atsScore =
+                currentResumeAssessment.deterministic?.atsCompatibility?.scoreRange
+                  ?.displayText || "Unavailable";
+              const qualScore =
+                currentResumeAssessment.deterministic?.resumeQuality?.scoreRange
+                  ?.displayText || "Unavailable";
+              return (
+                <span>
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Parse Readiness: {atsScore} · Resume Quality: {qualScore}
+                  </span>{" "}
+                  <span
+                    className={
+                      f.isOutdated
+                        ? "ml-1.5 rounded-full bg-[var(--warning-soft)] px-2 py-0.5 font-medium text-[var(--warning)]"
+                        : "ml-1.5 rounded-full bg-[var(--success-soft)] px-2 py-0.5 font-medium text-[var(--success)]"
+                    }
+                  >
+                    {f.isOutdated ? "Outdated" : "Current"}
+                  </span>
+                </span>
+              );
+            })()}
+            {currentJobMatchAssessment && (() => {
+              const jf = getAssessmentFreshness(
+                currentJobMatchAssessment,
+                currentDraftFingerprint,
+                {
+                  currentJdFingerprint: computeJobDescriptionFingerprint(
+                    currentJobDescriptionText
+                  ),
+                }
+              );
+              const jmScore =
+                currentJobMatchAssessment.deterministic?.jobMatchAssessment
+                  ?.scoreRange?.displayText || "Unavailable";
+              return (
+                <span>
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Job Match: {jmScore}
+                  </span>{" "}
+                  <span
+                    className={
+                      jf.isOutdated
+                        ? "ml-1.5 rounded-full bg-[var(--warning-soft)] px-2 py-0.5 font-medium text-[var(--warning)]"
+                        : "ml-1.5 rounded-full bg-[var(--success-soft)] px-2 py-0.5 font-medium text-[var(--success)]"
+                    }
+                  >
+                    {jf.isOutdated ? "Outdated" : "Current"}
+                  </span>
+                </span>
+              );
+            })()}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAnalysisDrawerOpen(true)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+            >
+              View Assessment
+            </button>
+          </div>
+        </div>
+      )}
 
       {resolvedViewMode === "preview" && (
         <ResumePreviewPanel draft={draft} isSplitMode={false} />
@@ -1488,6 +2072,44 @@ function ResumeBuilder() {
         onApplyPreset={handleApplyFormattingPreset}
         onConfirmResetDefaults={handleConfirmResetDefaults}
         onUndoReset={handleUndoResetDefaults}
+      />
+
+      <ResumeAnalysisDrawer
+        open={analysisDrawerOpen}
+        draft={draft}
+        currentDraftFingerprint={currentDraftFingerprint}
+        resumeRecord={currentResumeAssessment}
+        jobMatchRecord={currentJobMatchAssessment}
+        jobDescriptionText={currentJobDescriptionText}
+        analyzingResume={resumeAnalysisStatus.loading}
+        resumeError={resumeAnalysisStatus.error}
+        analyzingJobMatch={jobMatchStatus.loading}
+        jobMatchError={jobMatchStatus.error}
+        returnFocusRef={analyzeButtonRef}
+        onClose={() => setAnalysisDrawerOpen(false)}
+        onChangeJobDescription={(nextJd) =>
+          setJdTextByResumeId((prev) => ({
+            ...prev,
+            [activeAssessmentKey]: nextJd,
+          }))
+        }
+        onAnalyzeResume={handleAnalyzeResumeAssessment}
+        onRequestResumeFeedback={handleRequestResumeAssessmentFeedback}
+        onAnalyzeJobMatch={handleAnalyzeJobMatchAssessment}
+        onRequestJobMatchFeedback={handleRequestJobMatchAssessmentFeedback}
+        onNavigateSection={handleNavigateFromRecommendation}
+        onOpenDesign={() => {
+          setAnalysisDrawerOpen(false);
+          setDesignDrawerOpen(true);
+        }}
+        onImproveSummary={() => {
+          setAnalysisDrawerOpen(false);
+          dispatch({ type: "SET_ACTIVE_SECTION", sectionKey: "summary" });
+          if (viewPreference === "preview") {
+            setViewPreference(canSplit ? "split" : "editor");
+          }
+          openAiImproveTarget({ sectionKey: "summary", fieldType: "summary" });
+        }}
       />
 
       <UnsavedChangesDialog

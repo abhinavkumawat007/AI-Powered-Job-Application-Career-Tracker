@@ -536,3 +536,24 @@
 - Limited synthetic live AI check (`improveResumeContent` on `experience_bullet`): `improve_wording` (`1739ms` Groq) and `make_concise` (`1031ms` Groq) succeeded (`canApplySafely: true`, `0` grounding warnings).
 - Chrome CDP passed on `1440px` & `390px` (Light & Dark themes): `0` unsupported triggers, default opt-out + metadata disclosure verified, duplicate bullet isolation + preview sync + targeted Undo + Save persistence + `503` Retry verified (`0` console errors, `0` horizontal overflow).
 - Next Milestone: **Phase 2.7 — Integration with Existing Scoring Engines**.
+
+## Phase 2.7 — Integration with Existing Scoring Engines (Completed)
+
+### Implemented Changes
+- **Fingerprint, Caching & API Reuse (`client/src/lib/resumeBuilderAssessment.js`)**:
+  - Dynamically invokes `generateResumePdfBytes` (`buildResumePreviewModel`) in memory without creating Object URLs or triggering browser downloads, enforces the `5 MB` upload limit, and calls `POST /api/resume/analyze?mode=deterministic`, `POST /api/resume/feedback`, `POST /api/job-match/match?mode=deterministic`, and `POST /api/job-match/feedback` using frozen engines (`ats-compatibility-v1.4.1`, `resume-quality-v1.4.0`, `job-match-v1.4.0`).
+  - Uses canonical SHA-256 fingerprints over rendered PDF content and settings (ignoring `revision`, `updatedAt`, zoom, view mode, `bulletKeys`, and hidden-section edits), JD fingerprints (invalidating Job Match only), local date rollover detection, a bounded 1-entry PDF byte cache keyed by `(sessionEpoch, resumeId, draftFingerprint)`, and conservative criterion-to-section mapping (`getRecommendationTargets`) avoiding hidden sections.
+- **Consent-First Assessment Drawer & Session Isolation (`client/src/components/resumeBuilder/ResumeAnalysisDrawer.jsx`, `ResumeEditorToolbar.jsx`, `ResumeBuilder.jsx`)**:
+  - Added **Analyze** toolbar control and responsive **ResumeAnalysisDrawer** presenting independent **Parse Readiness**, **Resume Quality**, and JD-gated **Job Match** (`EligibilityStatusCard`, `RequirementGroupCard`, `AssessmentScoreCard`, `AssessmentBreakdown`, `CriterionEvidenceList`, `AssessmentLimitations`) plus explicit optional `AIFeedbackPanel` controls disabled when outdated.
+  - Keeps assessments strictly in memory per `(sessionEpoch, resumeId)` without mutating `ResumeContext` or Dashboard summaries, aborts superseded requests on resume/session changes or unmount, retains in-flight edit results under their original analyzed fingerprint marked **Outdated**, and navigates directly to visible editor sections without altering content or formatting automatically.
+
+### Created & Modified Files (Phase 2.7)
+- Created: `client/src/lib/resumeBuilderAssessment.js`, `client/src/components/resumeBuilder/ResumeAnalysisDrawer.jsx`, `client/tests/resumeBuilderAssessment.test.mjs`, `server/tests/phase2_7_cleanup_privacy.test.js`, `tests/integration/phase2_7_builder_scoring_parity.test.js`.
+- Modified: `.github/workflows/ci.yml`, `client/src/components/resumeBuilder/ResumeEditorToolbar.jsx`, `client/src/pages/ResumeBuilder.jsx`, `PROJECT_CONTEXT.md`, `PROJECT_STATUS.md`, `docs/HANDOVER.md`.
+
+### Verification Status
+- Backend automated tests (`cd server && npm test`): **107/107 passing**.
+- Client automated tests, lint & build (`cd client && npm test && npm run lint && npm run build`): **36/36 passing**, ESLint (`0` errors), Vite `v8.4.4` build passing with preserved lazy PDFKit/font splitting.
+- Cross-stack integration & parity tests (`node --test tests/integration/phase2_*.test.js`): **2/2 passing**.
+- Chrome CDP passed on `1440px` & `390px` (Light & Dark themes) using real PDF generation and real backend deterministic scoring (`0` downloads, `0` unconsented AI/upload calls, `0` Dashboard `localStorage` writes, `0` console errors, `0` horizontal overflow).
+- Next Milestone: **Phase 2.8 — Existing Resume Import**.
