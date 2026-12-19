@@ -20,13 +20,31 @@ const protect = async (req, res, next) => {
     );
 
     const user = await User.findById(decoded.userId).select(
-      "-password"
+      "-password -emailVerificationTokenHash -passwordResetTokenHash"
     );
 
     if (!user) {
       return res.status(401).json({
         success: false,
         message: "User not found.",
+      });
+    }
+
+    const tokenVersion = Number.isInteger(decoded.tokenVersion) ? decoded.tokenVersion : 0;
+    const currentVersion = Number.isInteger(user.tokenVersion) ? user.tokenVersion : 0;
+    if (tokenVersion !== currentVersion) {
+      return res.status(401).json({
+        success: false,
+        code: "SESSION_INVALIDATED",
+        message: "Session invalidated. Please sign in again.",
+      });
+    }
+
+    if (user.emailVerified === false) {
+      return res.status(403).json({
+        success: false,
+        code: "EMAIL_NOT_VERIFIED",
+        message: "Please verify your email address before continuing.",
       });
     }
 

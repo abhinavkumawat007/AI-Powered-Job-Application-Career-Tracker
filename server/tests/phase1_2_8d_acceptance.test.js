@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 
 const User = require("../src/models/User");
 const authController = require("../src/controllers/authController");
+const emailService = require("../src/services/emailService");
 const { evaluateATSCompatibility } = require("../src/services/ats/atsCompatibilityEngine");
 const { evaluateResumeQuality } = require("../src/services/resumeQuality/resumeQualityEngine");
 const { evaluateJobMatch } = require("../src/services/jobMatch/jobMatchEngine");
@@ -37,14 +38,20 @@ test("BUG-41: register/login/changePassword reject non-strings, enforce bcrypt 7
   const origFindOne = User.findOne;
   const origCreate = User.create;
   const origFindById = User.findById;
+  const origFindOneAndUpdate = User.findOneAndUpdate;
+  const origDeleteOne = User.deleteOne;
   const origConsoleError = console.error;
   const loggedLines = [];
+
+  emailService.setEmailTransportOverride({
+    sendMail: async () => ({ messageId: "phase128d-test-msg" }),
+  });
 
   console.error = (...args) => loggedLines.push(args.map(String).join(" "));
 
   User.findOne = async (query) => {
     for (const u of userStore.values()) {
-      if (u.email === query.email) return u;
+      if (query.email && u.email === query.email) return u;
     }
     return null;
   };
@@ -60,6 +67,23 @@ test("BUG-41: register/login/changePassword reject non-strings, enforce bcrypt 7
     return u;
   };
   User.findById = async (id) => userStore.get(String(id)) || null;
+  User.findOneAndUpdate = async (filter, update) => {
+    for (const u of userStore.values()) {
+      if (filter._id && String(u._id) !== String(filter._id)) continue;
+      Object.assign(u, update.$set || {});
+      return u;
+    }
+    return null;
+  };
+  User.deleteOne = async (filter) => {
+    for (const [k, u] of userStore.entries()) {
+      if (filter._id && String(u._id) === String(filter._id)) {
+        userStore.delete(k);
+        return { deletedCount: 1 };
+      }
+    }
+    return { deletedCount: 0 };
+  };
 
   try {
     // A. Reject non-string injection payloads with 400
@@ -80,24 +104,33 @@ test("BUG-41: register/login/changePassword reject non-strings, enforce bcrypt 7
       assert.equal(res.statusCode, 400, `Expected 400 for register payload: ${JSON.stringify(badPayload)}`);
     }
 
-    // B. Register with deliberate leading/trailing space password (must NOT trim password!)
+    // B. Register with deliberate leading/trailing space password (must NOT trim password & no JWT before verification)
     const spacedPassword = "  PassPhrase 42!  ";
     const regOk = createMockRes();
     await authController.register(
       { body: { name: "  Alice Dev  ", email: "  Alice.Dev@Example.com ", password: spacedPassword } },
       regOk
     );
-    assert.equal(regOk.statusCode, 201);
-    assert.equal(regOk.body.user.email, "alice.dev@example.com");
-    assert.equal(regOk.body.user.name, "Alice Dev");
+    assert.equal(regOk.statusCode, 202);
+    assert.equal(regOk.body.requiresVerification, true);
+    assert.equal(regOk.body.token, undefined);
 
-    // Duplicate email -> 409 Conflict
+    const aliceUser = Array.from(userStore.values()).find((u) => u.email === "alice.dev@example.com");
+    assert.ok(aliceUser);
+    assert.equal(aliceUser.name, "Alice Dev");
+    assert.equal(aliceUser.emailVerified, false);
+
+    // Duplicate email -> anti-enumeration generic 202 (does not replace stored password or disclose registration)
     const regDup = createMockRes();
     await authController.register(
       { body: { name: "Alice 2", email: "alice.dev@example.com", password: "AnotherPassword123" } },
       regDup
     );
-    assert.equal(regDup.statusCode, 409);
+    assert.equal(regDup.statusCode, 202);
+    assert.equal(regDup.body.message, regOk.body.message);
+
+    // Mark Alice verified so login credential checks run cleanly
+    aliceUser.emailVerified = true;
 
     // C. Login preserves exact password (trimmed variant must FAIL 401; exact spaced password succeeds 200)
     const loginTrimmed = createMockRes();
@@ -126,7 +159,7 @@ test("BUG-41: register/login/changePassword reject non-strings, enforce bcrypt 7
     assert.ok(loginExact.body.token);
 
     // D. Change password enforces 72-byte bcrypt limit too & rejects non-strings
-    const uid = regOk.body.user.id;
+    const uid = aliceUser._id;
     const chgOver72 = createMockRes();
     await authController.changePassword(
       { user: { _id: uid }, body: { currentPassword: spacedPassword, newPassword: "B".repeat(73) } },
@@ -151,9 +184,12 @@ test("BUG-41: register/login/changePassword reject non-strings, enforce bcrypt 7
     assert.equal(joinedLogs.includes("bob.private@example.com"), false);
     assert.ok(joinedLogs.includes("MongoNetworkError"));
   } finally {
+    emailService.resetEmailTransportOverride();
     User.findOne = origFindOne;
     User.create = origCreate;
     User.findById = origFindById;
+    User.findOneAndUpdate = origFindOneAndUpdate;
+    User.deleteOne = origDeleteOne;
     console.error = origConsoleError;
   }
 });

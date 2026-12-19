@@ -10,13 +10,25 @@ const resumeImproveRoutes = require("./routes/resumeImproveRoutes");
 const { createResumeBuilderRouter } = require("./routes/resumeBuilderRoutes");
 const { createCorsOptions } = require("./config/corsConfig");
 
+const parseTrustProxy = (value) => {
+  if (value === undefined || value === null || value === "" || value === "false" || value === "0") {
+    return false;
+  }
+  if (value === "true") return 1;
+  const num = Number(value);
+  if (Number.isInteger(num) && num >= 0) return num;
+  return value;
+};
+
 const createApp = ({
   env = process.env,
   silentDiagnostics = false,
   resumeModel,
   authMiddleware,
+  authRouter,
 } = {}) => {
   const app = express();
+  app.set("trust proxy", parseTrustProxy(env.TRUST_PROXY));
   const { config: corsConfig, corsOptions } = createCorsOptions(env);
 
   if (corsConfig.diagnostic && !silentDiagnostics) {
@@ -37,7 +49,7 @@ const createApp = ({
 
   app.use(express.json());
 
-  app.use("/api/auth", authRoutes);
+  app.use("/api/auth", authRouter || authRoutes);
   app.use("/api/applications", applicationRoutes);
   app.use("/api/ai", aiRoutes);
   app.use("/api/resume", resumeRoutes);

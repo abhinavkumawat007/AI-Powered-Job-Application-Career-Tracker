@@ -47,11 +47,24 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       const requestUrl = error.config?.url || "";
-      const isAuthEndpoint =
+      const code = error.response?.data?.code;
+      const message = String(error.response?.data?.message || "");
+      const isPublicAuthEndpoint =
         requestUrl.includes("/api/auth/login") ||
-        requestUrl.includes("/api/auth/register");
+        requestUrl.includes("/api/auth/register") ||
+        requestUrl.includes("/api/auth/google") ||
+        requestUrl.includes("/api/auth/verify-email") ||
+        requestUrl.includes("/api/auth/resend-verification") ||
+        requestUrl.includes("/api/auth/forgot-password") ||
+        requestUrl.includes("/api/auth/reset-password");
+      const isCredentialChallenge =
+        (requestUrl.includes("/api/auth/change-password") ||
+          requestUrl.includes("/api/auth/link-google") ||
+          requestUrl.includes("/api/auth/set-password")) &&
+        code !== "SESSION_INVALIDATED" &&
+        !message.startsWith("Not authorized");
 
-      if (!isAuthEndpoint) {
+      if (!isPublicAuthEndpoint && !isCredentialChallenge) {
         clearAuthStorage("session_expired");
         if (
           typeof window !== "undefined" &&

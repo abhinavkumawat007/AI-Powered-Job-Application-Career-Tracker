@@ -1,297 +1,266 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
+import { ArrowRight, Mail, User as UserIcon } from "lucide-react";
+import api, { getAuthToken, setAuthSession } from "../services/api";
+import AuthLayout from "../components/auth/AuthLayout";
+import PasswordField from "../components/auth/PasswordField";
+import GoogleSignInButton from "../components/auth/GoogleSignInButton";
+import VerificationPendingCard from "../components/auth/VerificationPendingCard";
 import {
-  ArrowRight,
-  Eye,
-  EyeOff,
-  Sparkles,
-  Loader2,
-} from "lucide-react";
-import api, { setAuthSession } from "../services/api";
+  formatAuthError,
+  isValidEmailFormat,
+  validateNewPassword,
+} from "../utils/authValidation";
 
 function Register() {
   const navigate = useNavigate();
+  const existingToken = getAuthToken();
 
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] =
-    useState(false);
-
-  const [formData, setFormData] = useState({
-    name: "",
-    email: "",
-    password: "",
-    confirmPassword: "",
-  });
-
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
+  const [pendingEmail, setPendingEmail] = useState("");
+  const [pendingMessage, setPendingMessage] = useState("");
 
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
-  };
+  if (existingToken) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
-  const handleSubmit = async (e) => {
+  const handleRegister = async (e) => {
     e.preventDefault();
+    if (loading || googleLoading) return;
 
-    setError("");
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
 
-    if (formData.password !== formData.confirmPassword) {
+    if (!cleanName) {
+      setError("Please enter your full name.");
+      return;
+    }
+
+    if (!isValidEmailFormat(cleanEmail)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+
+    const passwordErr = validateNewPassword(password);
+    if (passwordErr) {
+      setError(passwordErr);
+      return;
+    }
+
+    if (password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
     }
 
-    if (formData.password.length < 6) {
-      setError("Password must be at least 6 characters.");
-      return;
-    }
-
-    setLoading(true);
-
     try {
+      setLoading(true);
+      setError("");
+
       const response = await api.post("/api/auth/register", {
-        name: formData.name,
-        email: formData.email,
-        password: formData.password,
+        name: cleanName,
+        email: cleanEmail,
+        password,
       });
 
-      const { token, user } = response.data;
-
-      setAuthSession(token, user);
-
-      navigate("/dashboard");
-
-    } catch (error) {
+      setPendingEmail(cleanEmail);
+      setPendingMessage(
+        response.data?.message ||
+          "Check your inbox to complete verification before signing in."
+      );
+      setPassword("");
+      setConfirmPassword("");
+    } catch (err) {
       setError(
-        error.response?.data?.message ||
-        "Something went wrong. Please try again."
+        formatAuthError(
+          err,
+          "Unable to create account right now. Please try again."
+        )
       );
     } finally {
       setLoading(false);
     }
   };
 
+  const handleGoogleCredential = async (credential) => {
+    if (loading || googleLoading) return;
+
+    try {
+      setGoogleLoading(true);
+      setError("");
+
+      const response = await api.post("/api/auth/google", { credential });
+      setAuthSession(response.data.token, response.data.user);
+      navigate("/dashboard", { replace: true });
+    } catch (err) {
+      setError(formatAuthError(err, "Google Sign-In failed. Please try again."));
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  if (pendingEmail) {
+    return (
+      <AuthLayout
+        title="Check your email"
+        subtitle="One quick confirmation step before signing in."
+        badge="Verification Sent"
+      >
+        <VerificationPendingCard
+          email={pendingEmail}
+          initialMessage={pendingMessage}
+        />
+      </AuthLayout>
+    );
+  }
+
+  const busy = loading || googleLoading;
+
   return (
-    <main className="relative min-h-screen overflow-hidden bg-zinc-950 text-white">
-
-      <div className="pointer-events-none absolute left-1/2 top-0 h-[500px] w-[500px] -translate-x-1/2 rounded-full bg-violet-500/10 blur-[120px]" />
-
-      <div className="relative mx-auto flex min-h-screen max-w-7xl items-center justify-center px-6 py-12">
-
-        <div className="w-full max-w-md">
-
-          {/* Logo */}
+    <AuthLayout
+      title="Create your account"
+      subtitle="Start tracking applications and improving ATS readiness."
+      badge="Get Started"
+      footer={
+        <>
+          Already have an account?{" "}
           <Link
-            to="/"
-            className="mb-8 flex items-center justify-center gap-2"
+            to="/login"
+            className="font-medium text-[var(--accent)] hover:underline"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-black">
-              ✦
-            </div>
-
-            <span className="text-xl font-semibold">
-              CareerAI
-            </span>
+            Sign in
           </Link>
+        </>
+      }
+    >
+      {error && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="mb-5 rounded-xl border border-[var(--error)]/30 bg-[var(--error-soft)] px-4 py-3 text-sm text-[var(--error)]"
+        >
+          {error}
+        </div>
+      )}
 
+      <div className="space-y-5">
+        <GoogleSignInButton
+          onCredential={handleGoogleCredential}
+          disabled={busy}
+          text="signup_with"
+        />
 
-          {/* Card */}
-          <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-8 shadow-2xl backdrop-blur-xl sm:p-10">
-
-            <div className="mb-7 text-center">
-
-              <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-white/10">
-                <Sparkles size={19} />
-              </div>
-
-              <h1 className="text-3xl font-semibold tracking-tight">
-                Create your account
-              </h1>
-
-              <p className="mt-2 text-sm text-zinc-500">
-                Start building a smarter career.
-              </p>
-
-            </div>
-
-
-            {error && (
-              <div className="mb-5 rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-                {error}
-              </div>
-            )}
-
-
-            <form
-              onSubmit={handleSubmit}
-              className="space-y-4"
-            >
-
-              {/* Name */}
-              <div>
-                <label className="mb-2 block text-sm text-zinc-400">
-                  Full name
-                </label>
-
-                <input
-                  type="text"
-                  name="name"
-                  value={formData.name}
-                  onChange={handleChange}
-                  placeholder="Your name"
-                  required
-                  className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3.5 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/30 focus:bg-white/[0.07]"
-                />
-              </div>
-
-
-              {/* Email */}
-              <div>
-                <label className="mb-2 block text-sm text-zinc-400">
-                  Email address
-                </label>
-
-                <input
-                  type="email"
-                  name="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  placeholder="you@example.com"
-                  required
-                  className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3.5 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/30 focus:bg-white/[0.07]"
-                />
-              </div>
-
-
-              {/* Password */}
-              <div>
-                <label className="mb-2 block text-sm text-zinc-400">
-                  Password
-                </label>
-
-                <div className="relative">
-
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    name="password"
-                    value={formData.password}
-                    onChange={handleChange}
-                    placeholder="Create a password"
-                    required
-                    className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3.5 pr-12 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/30 focus:bg-white/[0.07]"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setShowPassword(!showPassword)
-                    }
-                    className="absolute right-4 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white"
-                  >
-                    {showPassword ? (
-                      <EyeOff size={18} />
-                    ) : (
-                      <Eye size={18} />
-                    )}
-                  </button>
-
-                </div>
-              </div>
-
-
-              {/* Confirm password */}
-              <div>
-                <label className="mb-2 block text-sm text-zinc-400">
-                  Confirm password
-                </label>
-
-                <div className="relative">
-
-                  <input
-                    type={
-                      showConfirmPassword
-                        ? "text"
-                        : "password"
-                    }
-                    name="confirmPassword"
-                    value={formData.confirmPassword}
-                    onChange={handleChange}
-                    placeholder="Confirm your password"
-                    required
-                    className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3.5 pr-12 text-sm outline-none transition placeholder:text-zinc-700 focus:border-white/30 focus:bg-white/[0.07]"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setShowConfirmPassword(
-                        !showConfirmPassword
-                      )
-                    }
-                    className="absolute right-4 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white"
-                  >
-                    {showConfirmPassword ? (
-                      <EyeOff size={18} />
-                    ) : (
-                      <Eye size={18} />
-                    )}
-                  </button>
-
-                </div>
-              </div>
-
-
-              {/* Submit */}
-              <button
-                type="submit"
-                disabled={loading}
-                className="group mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3.5 text-sm font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-
-                {loading ? (
-                  <>
-                    <Loader2
-                      size={17}
-                      className="animate-spin"
-                    />
-                    Creating account...
-                  </>
-                ) : (
-                  <>
-                    Create account
-
-                    <ArrowRight
-                      size={17}
-                      className="transition-transform group-hover:translate-x-1"
-                    />
-                  </>
-                )}
-
-              </button>
-
-            </form>
-
-
-            <p className="mt-7 text-center text-sm text-zinc-500">
-              Already have an account?{" "}
-
-              <Link
-                to="/login"
-                className="font-medium text-white hover:underline"
-              >
-                Sign in
-              </Link>
-            </p>
-
-          </div>
-
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-[var(--border)]" />
+          <span className="mx-3 shrink-0 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            or sign up with email
+          </span>
+          <div className="flex-grow border-t border-[var(--border)]" />
         </div>
 
-      </div>
+        <form onSubmit={handleRegister} className="space-y-4" noValidate>
+          <div>
+            <label
+              htmlFor="register-name"
+              className="block text-sm font-medium text-[var(--text-primary)]"
+            >
+              Full Name
+            </label>
+            <div className="relative mt-1.5">
+              <UserIcon
+                size={16}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+              />
+              <input
+                id="register-name"
+                type="text"
+                name="name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your full name"
+                autoComplete="name"
+                required
+                disabled={busy}
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] py-2.5 pl-10 pr-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--accent-soft)] disabled:opacity-60"
+              />
+            </div>
+          </div>
 
-    </main>
+          <div>
+            <label
+              htmlFor="register-email"
+              className="block text-sm font-medium text-[var(--text-primary)]"
+            >
+              Email Address
+            </label>
+            <div className="relative mt-1.5">
+              <Mail
+                size={16}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+              />
+              <input
+                id="register-email"
+                type="email"
+                name="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="email"
+                required
+                disabled={busy}
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] py-2.5 pl-10 pr-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--accent-soft)] disabled:opacity-60"
+              />
+            </div>
+          </div>
+
+          <PasswordField
+            label="Password"
+            name="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            showGuidance
+            disabled={busy}
+          />
+
+          <PasswordField
+            label="Confirm Password"
+            name="confirmPassword"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            autoComplete="new-password"
+            disabled={busy}
+            error={
+              confirmPassword && password !== confirmPassword
+                ? "Passwords do not match."
+                : ""
+            }
+          />
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--cta-bg)] px-4 py-2.5 text-sm font-medium text-[var(--cta-fg)] transition hover:bg-[var(--cta-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span>
+              {loading
+                ? "Creating account..."
+                : googleLoading
+                  ? "Verifying with Google..."
+                  : "Create Account"}
+            </span>
+            {!busy && <ArrowRight size={16} aria-hidden="true" />}
+          </button>
+        </form>
+      </div>
+    </AuthLayout>
   );
 }
 
