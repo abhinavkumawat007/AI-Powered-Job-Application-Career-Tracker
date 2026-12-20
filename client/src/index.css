@@ -131,3 +131,74 @@ select:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Lightweight Coming Soon storytelling motion */
+@keyframes csFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes csFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes csPulseSoft {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+.cs-enter {
+  animation: csFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cs-float {
+  animation: csFloat 4.8s ease-in-out infinite;
+}
+
+.cs-pulse-soft {
+  animation: csPulseSoft 2.8s ease-in-out infinite;
+}
+
+.cs-reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cs-reveal.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .cs-enter,
+  .cs-float,
+  .cs-pulse-soft {
+    animation: none;
+  }
+}

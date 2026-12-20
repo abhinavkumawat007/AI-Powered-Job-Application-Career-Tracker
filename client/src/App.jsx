@@ -24,7 +24,8 @@ import JobMatcher from "./pages/JobMatcher";
 import AICareer from "./pages/AICareer";
 import Profile from "./pages/Profile";
 import Settings from "./pages/Settings";
-import ComingSoon from "./pages/ComingSoon";
+import SkillGapPreview from "./pages/SkillGapPreview";
+import CareerJourneyPreview from "./pages/CareerJourneyPreview";
 
 const router = createBrowserRouter(
   createRoutesFromElements(
@@ -68,26 +69,8 @@ const router = createBrowserRouter(
 
         {/* Career Intelligence */}
         <Route path="/ai-career" element={<AICareer />} />
-        <Route
-          path="/skill-gap"
-          element={
-            <ComingSoon
-              title="Skill Gap Analysis"
-              section="Career Intelligence"
-              description="Role-targeted skill gap analysis and learning roadmaps are scheduled for an upcoming phase."
-            />
-          }
-        />
-        <Route
-          path="/career-journey"
-          element={
-            <ComingSoon
-              title="Career Journey"
-              section="Career Intelligence"
-              description="Visual career timeline, milestones, and progress analytics are scheduled for an upcoming phase."
-            />
-          }
-        />
+        <Route path="/skill-gap" element={<SkillGapPreview />} />
+        <Route path="/career-journey" element={<CareerJourneyPreview />} />
 
         {/* Account */}
         <Route path="/profile" element={<Profile />} />
